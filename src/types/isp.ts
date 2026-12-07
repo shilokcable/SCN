@@ -1,3 +1,5 @@
+export type BusinessLine = 'wifi' | 'dish';
+
 export type ClientStatus = 'active' | 'inactive' | 'suspended';
 
 export interface RouterConfig {
@@ -8,6 +10,8 @@ export interface RouterConfig {
   wifiSsid: string;
   wifiPassword?: string;
   model: string;
+  updatedBy?: 'admin' | 'client';
+  lastClientSyncedAt?: string;
 }
 
 export interface ClientKYC {
@@ -20,32 +24,45 @@ export interface ClientKYC {
 }
 
 export interface Client {
-  id: string; // e.g. SCN-0001
+  id: string; // e.g. SCN-0001 (wifi) or DISH-0001 (dish)
   serial: number;
+  businessLine?: BusinessLine;
   status: ClientStatus;
+  inactiveReason?: string;
   connectionDate: string;
   ipAddress: string;
-  pppoeUsername: string;
+  pppoeUsername: string; // For Dish: Set-Top Box / Card ID or Line Code
   clientName: string;
   fatherName: string;
   address: string;
   area: string;
+  subArea?: string;
   boxNo: string;
+  onuMac?: string;
+  oltPort?: string;
   mobile: string;
   packageSpeed: string;
   monthlyFee: number;
+  monthlyDiscount?: number;
+  discountNote?: string;
   previousDue: number;
   currentMonthBill: number;
   paidThisMonth: number;
+  advanceBalance?: number;
   lastPaymentDate?: string;
   lastPaymentCollector?: string;
-  assignedCollectorId?: 'C1' | 'C2' | 'all';
+  paidUntilMonth?: string;
+  assignedCollectorId?: string;
+  portalPassword?: string;
+  billingExemptMonth?: string;
+  billingExemptAmount?: number;
+  updatedAt?: number;
   router: RouterConfig;
   kyc: ClientKYC;
 }
 
 export interface Collector {
-  id: 'C1' | 'C2';
+  id: string;
   name: string;
   phone: string;
   pin: string;
@@ -55,10 +72,11 @@ export interface Collector {
 
 export interface EditRequest {
   id: string;
+  businessLine?: BusinessLine;
   receiptId: string;
   clientId: string;
   clientName: string;
-  collectorId: 'C1' | 'C2';
+  collectorId: string;
   collectorName: string;
   originalAmount: number;
   requestedAmount: number;
@@ -71,20 +89,236 @@ export interface EditRequest {
 
 export interface CollectionRecord {
   id: string; // Receipt No e.g. RCP-202611-001
+  businessLine?: BusinessLine;
   clientId: string;
   clientName: string;
   pppoeUsername: string;
-  collectorId: 'C1' | 'C2';
+  collectorId: string;
   collectorName: string;
   amount: number;
-  month: string; // e.g. "November 2026"
+  month: string;
   date: string; // ISO string
   method: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
   transactionId?: string;
+  monthlyFeeAtPayment?: number;
+  discountAtPayment?: number;
+  previousDueBeforePayment?: number;
   previousDueAtPayment: number;
+  advanceUsedAtPayment?: number;
   newDueRemaining: number;
+  newAdvanceBalance?: number;
   status: 'completed' | 'edit_requested' | 'edited';
+  paidUntilMonth?: string;
+  settledWithDiscount?: boolean;
   notes?: string;
 }
 
-export type UserRole = 'admin' | 'collector_1' | 'collector_2' | 'client';
+export type UserRole = 'admin' | 'collector_1' | 'collector_2' | 'collector' | 'technician' | 'client';
+
+export function isCollectorUserRole(role: UserRole): boolean {
+  return role === 'collector' || role === 'collector_1' || role === 'collector_2';
+}
+
+export interface WhatsAppConfig {
+  businessNumber: string;
+  autoSendOnPayment: boolean;
+  includeQrNotice: boolean;
+}
+
+export type ComplaintStatus = 'pending' | 'in_progress' | 'solved' | 'not_solved';
+
+export interface ComplaintComment {
+  id: string;
+  authorRole: UserRole;
+  authorName: string;
+  text: string;
+  createdAt: string;
+  type: 'complaint' | 'resolution' | 'not_solved_feedback' | 'note';
+}
+
+export interface Complaint {
+  id: string;
+  businessLine: BusinessLine;
+  clientId: string;
+  clientName: string;
+  pppoeUsername: string;
+  mobile: string;
+  area: string;
+  address: string;
+  boxNo: string;
+  title: string;
+  description: string;
+  priority: 'normal' | 'urgent';
+  submittedByRole: UserRole;
+  submittedByName: string;
+  status: ComplaintStatus;
+  createdAt: string;
+  updatedAt: string;
+  solvedAt?: string;
+  solvedBy?: string;
+  resolutionNote?: string;
+  comments: ComplaintComment[];
+}
+
+export interface PortalPasswords {
+  admin: string;
+  collector_1: string;
+  collector_2: string;
+  technician: string;
+  clientDefault: string;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  businessLine: BusinessLine;
+  month: string;
+  date: string; // YYYY-MM-DD or ISO
+  category: string;
+  title: string;
+  amount: number;
+  addedBy: string;
+  notes?: string;
+}
+
+export interface MonthlySnapshot {
+  month: string;
+  businessLine: BusinessLine;
+  savedAt: string;
+  totalClients: number;
+  activeClients: number;
+  totalExpected: number;
+  totalCollected: number;
+  totalExpense: number;
+  netBalance: number;
+  totalDue: number;
+  clients: Client[];
+  collections: CollectionRecord[];
+  expenses: ExpenseRecord[];
+}
+
+export type NoticeTarget = 'all' | 'collector' | 'client' | 'wifi' | 'dish';
+
+export interface PortalNotice {
+  id: string;
+  title: string;
+  message: string;
+  target: NoticeTarget;
+  isActive: boolean;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface AuthSession {
+  isAuthenticated: boolean;
+  currentRole: UserRole;
+  businessLine: BusinessLine;
+  currentTab: string;
+  currentCollectorId: string;
+  loggedInClientId?: string;
+}
+
+export interface CollectorSettlement {
+  id: string;
+  businessLine: BusinessLine;
+  month: string;
+  date: string; // YYYY-MM-DD
+  collectorId: string;
+  collectorName: string;
+  amount: number;
+  status: 'pending' | 'verified';
+  submittedBy: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export type InventoryCategory =
+  | 'ONU'
+  | 'Router'
+  | 'Fiber Cable'
+  | 'Splitter / Box'
+  | 'Set-Top Box'
+  | 'Other';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  unit: 'পিস' | 'মিটার' | 'রোল';
+  totalQty: number;
+  usedQty: number;
+  unitPrice: number;
+  serialOrBrand?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface InventoryLog {
+  id: string;
+  itemId: string;
+  itemName: string;
+  action: 'stock_in' | 'issue_client' | 'return';
+  qty: number;
+  clientId?: string;
+  clientName?: string;
+  note?: string;
+  date: string;
+  actor: string;
+}
+
+export interface MikrotikConfig {
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+  useHttps: boolean;
+  autoDisableOnOffStatus: boolean;
+  lastSyncedAt?: string;
+  ispPortalName?: string;
+  ispPortalUrl?: string;
+  ispPortalUsername?: string;
+  oltBrand?: string;
+  oltLocalIp?: string;
+  perMacCost?: number;
+}
+
+export interface BusinessLedgerPayload {
+  clients: Client[];
+  collections: CollectionRecord[];
+  editRequests: EditRequest[];
+  expenses: ExpenseRecord[];
+  settlements?: CollectorSettlement[];
+  monthlySnapshots: MonthlySnapshot[];
+  currentMonth: string;
+  areas: string[];
+  subAreas?: Record<string, string[]>;
+}
+
+export interface AppSyncState {
+  wifi: BusinessLedgerPayload;
+  dish: BusinessLedgerPayload;
+  complaints: Complaint[];
+  notices: PortalNotice[];
+  collectors: Collector[];
+  portalPasswords: PortalPasswords;
+  whatsAppConfig: WhatsAppConfig;
+  inventory?: InventoryItem[];
+  inventoryLogs?: InventoryLog[];
+  mikrotikConfig?: MikrotikConfig;
+  gasScriptUrl?: string;
+  initialDuesClearedV1?: boolean;
+  clientUpdatedAt?: number;
+  deletedIds?: {
+    clients?: string[];
+    collections?: string[];
+    expenses?: string[];
+    settlements?: string[];
+    notices?: string[];
+    inventory?: string[];
+    collectors?: string[];
+    wifiAreas?: string[];
+    dishAreas?: string[];
+  };
+}
+

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="scnUltraBg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#0b3b8c" />
+      <stop offset="55%" stop-color="#05173d" />
+      <stop offset="100%" stop-color="#020817" />
+    </radialGradient>
+    <linearGradient id="cyanRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#06b6d4" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+    <linearGradient id="signalGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fb7185" />
+      <stop offset="55%" stop-color="#ef4444" />
+      <stop offset="100%" stop-color="#fbbf24" />
+    </linearGradient>
+    <linearGradient id="chromeText" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#e0f2fe" />
+      <stop offset="100%" stop-color="#7dd3fc" />
+    </linearGradient>
+    <filter id="neonCyan" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="neonWarm" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#scnUltraBg)" />
+  <circle cx="256" cy="256" r="196" stroke="url(#cyanRing)" stroke-width="10" opacity="0.9" filter="url(#neonCyan)" />
+  <circle cx="256" cy="256" r="168" stroke="#38bdf8" stroke-width="3" opacity="0.45" />
+  <circle cx="256" cy="256" r="146" fill="#030d24" stroke="#1e40af" stroke-width="2" opacity="0.9" />
+  <path d="M262 84 A174 174 0 0 1 428 248" stroke="url(#signalGlow)" stroke-width="14" stroke-linecap="round" filter="url(#neonWarm)" />
+  <path d="M266 118 A138 138 0 0 1 394 244" stroke="url(#signalGlow)" stroke-width="12" stroke-linecap="round" filter="url(#neonWarm)" />
+  <path d="M270 152 A104 104 0 0 1 360 240" stroke="#fbbf24" stroke-width="10" stroke-linecap="round" filter="url(#neonWarm)" />
+  <text x="256" y="302" text-anchor="middle" fill="url(#chromeText)" font-weight="900" font-style="italic" font-size="130" font-family="system-ui, -apple-system, sans-serif" letter-spacing="-4" filter="url(#neonCyan)">
+    SCN
+  </text>
+  <circle cx="96" cy="256" r="7" fill="#7dd3fc" filter="url(#neonCyan)" />
+  <circle cx="416" cy="256" r="7" fill="#7dd3fc" filter="url(#neonCyan)" />
+</svg>

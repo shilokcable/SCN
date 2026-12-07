@@ -1,7 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { CollectionRecord, Client } from '../types/isp';
+import { CollectionRecord, Client, WhatsAppConfig } from '../types/isp';
 import { SCNLogo } from './SCNLogo';
+import {
+  generateReceiptJpg,
+  downloadReceiptBlob,
+  shareOrOpenWhatsAppWithJpg,
+  sendWhatsAppReceiptViaServer,
+  canShareReceiptFiles,
+  resolveClientWhatsAppNumber,
+  GeneratedReceiptImage,
+} from '../utils/receiptImage';
 import {
   Printer,
   X,
@@ -9,6 +18,7 @@ import {
   MapPin,
   Calendar,
   Wifi,
+  Tv,
   Check,
   Copy,
   User,
@@ -18,23 +28,62 @@ import {
   Calculator,
   BadgeDollarSign,
   CheckCircle2,
+  Download,
+  MessageCircle,
+  Send,
 } from 'lucide-react';
 
 interface PaymentReceiptModalProps {
   receipt: CollectionRecord;
   client?: Client;
+  whatsAppConfig?: WhatsAppConfig;
+  serverWaConfigured?: boolean;
+  autoSendStatus?: { ok: boolean; configured: boolean; message: string } | null;
+  isNewPayment?: boolean;
   onClose: () => void;
 }
 
 export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
   receipt,
   client,
+  whatsAppConfig,
+  serverWaConfigured = false,
+  autoSendStatus,
+  isNewPayment = false,
   onClose,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [preGeneratedJpg, setPreGeneratedJpg] = useState<GeneratedReceiptImage | null>(null);
   const [copied, setCopied] = useState(false);
+  const [isExportingJpg, setIsExportingJpg] = useState(false);
+  const [isSendingWa, setIsSendingWa] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [waSentDone, setWaSentDone] = useState(false);
+  const [printMode, setPrintMode] = useState<'a4' | 'thermal'>('a4');
+  const [customWaPhone, setCustomWaPhone] = useState<string>(
+    client?.mobile && client.mobile !== '-'
+      ? client.mobile
+      : client?.kyc?.emergencyContact || ''
+  );
+  const [editingWaPhone, setEditingWaPhone] = useState(false);
 
   useEffect(() => {
+    setCustomWaPhone(
+      client?.mobile && client.mobile !== '-'
+        ? client.mobile
+        : client?.kyc?.emergencyContact || ''
+    );
+    setEditingWaPhone(false);
+  }, [client?.id, client?.mobile, client?.kyc?.emergencyContact]);
+
+  useEffect(() => {
+    const onAfterPrint = () => setPrintMode('a4');
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     const payload = JSON.stringify({
       org: 'SCN - Shilok Cable Network',
       slogan: 'Fast • Reliable • সবার জন্য ইন্টারনেট',
@@ -44,6 +93,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
       pppoe: receipt.pppoeUsername,
       amount: `${receipt.amount} BDT`,
       month: receipt.month,
+      paidUntil: receipt.paidUntilMonth || receipt.month,
       collector: receipt.collectorName,
       date: new Date(receipt.date).toLocaleDateString('en-GB'),
       verified: true,
@@ -59,12 +109,31 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
       },
       errorCorrectionLevel: 'M',
     })
-      .then(setQrDataUrl)
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
       .catch(console.error);
-  }, [receipt]);
+
+    generateReceiptJpg(receipt, client)
+      .then((img) => {
+        if (!active) return;
+        setPreGeneratedJpg(img);
+      })
+      .catch(console.error);
+
+    return () => {
+      active = false;
+    };
+  }, [receipt, client]);
 
   const handlePrint = () => {
-    window.print();
+    setPrintMode('a4');
+    window.setTimeout(() => window.print(), 40);
+  };
+
+  const handleThermalPrint = () => {
+    setPrintMode('thermal');
+    window.setTimeout(() => window.print(), 60);
   };
 
   const handleCopyId = () => {
@@ -73,40 +142,352 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleDownloadJpg = async () => {
+    setIsExportingJpg(true);
+    try {
+      const generated = preGeneratedJpg || (await generateReceiptJpg(receipt, client));
+      downloadReceiptBlob(generated.blob, generated.fileName);
+      setShareFeedback('JPG রশিদ সফলভাবে ডাউনলোড হয়েছে।');
+    } catch {
+      setShareFeedback('JPG তৈরি করতে সমস্যা হয়েছে।');
+    } finally {
+      setIsExportingJpg(false);
+    }
+  };
+
+  const resolvedWaPhone = resolveClientWhatsAppNumber(client, customWaPhone);
+  const supportsFileShare = canShareReceiptFiles();
+
+  const handleSendWhatsAppJpg = async (preferShareSheet = false) => {
+    setIsSendingWa(true);
+    try {
+      const businessNum = whatsAppConfig?.businessNumber || '01815528967';
+      if (serverWaConfigured && resolvedWaPhone && !preferShareSheet) {
+        const srvRes = await sendWhatsAppReceiptViaServer(
+          receipt,
+          client,
+          businessNum,
+          customWaPhone
+        );
+        if (srvRes.ok) {
+          setShareFeedback(`✅ ${srvRes.message}`);
+          setWaSentDone(true);
+          return;
+        }
+      }
+
+      const res = await shareOrOpenWhatsAppWithJpg(
+        receipt,
+        client,
+        businessNum,
+        preGeneratedJpg,
+        customWaPhone,
+        { preferShareSheet }
+      );
+      setShareFeedback(res.message);
+      if (res.mode !== 'cancelled') {
+        setWaSentDone(true);
+      }
+    } catch {
+      setShareFeedback('WhatsApp শেয়ার শুরু করা যায়নি।');
+    } finally {
+      setIsSendingWa(false);
+    }
+  };
+
   const formattedDate = new Date(receipt.date).toLocaleDateString('en-GB');
-  const monthlyBill = client ? (client.status === 'active' ? client.monthlyFee : 0) : receipt.amount;
-  const previousDue = Math.max(0, receipt.previousDueAtPayment - monthlyBill);
-  const totalDue = receipt.previousDueAtPayment || monthlyBill;
+  const packageFee =
+    receipt.monthlyFeeAtPayment !== undefined
+      ? receipt.monthlyFeeAtPayment
+      : client
+      ? client.status === 'active'
+        ? client.monthlyFee
+        : 0
+      : receipt.amount;
+  const discountApplied =
+    receipt.discountAtPayment !== undefined
+      ? receipt.discountAtPayment
+      : client && client.status === 'active'
+      ? Math.min(Math.max(0, client.monthlyDiscount || 0), packageFee)
+      : 0;
+  const netMonthlyBill = Math.max(0, packageFee - discountApplied);
+  const previousDue = Math.max(0, receipt.previousDueAtPayment - netMonthlyBill);
+  const totalDue = receipt.previousDueAtPayment ?? netMonthlyBill;
+  const isDish = (receipt.businessLine || client?.businessLine) === 'dish';
   const isActive = !client || client.status === 'active';
 
+  const showQuickSendPrompt =
+    isNewPayment &&
+    !waSentDone &&
+    !autoSendStatus?.ok &&
+    whatsAppConfig?.autoSendOnPayment !== false;
+
+  const statusBannerText =
+    shareFeedback ||
+    (autoSendStatus?.ok ? `✅ ${autoSendStatus.message}` : null);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-sm overflow-y-auto">
-      <div className="relative w-full max-w-[780px] bg-white text-slate-900 rounded-3xl shadow-2xl border-2 border-blue-200 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-sm overflow-y-auto print:static print:inset-auto print:block print:p-0 print:bg-white print:overflow-visible">
+      <div className="relative w-full max-w-[780px] bg-white text-slate-900 rounded-3xl shadow-2xl border-2 border-blue-200 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200 print:max-w-full print:w-full print:rounded-none print:border-0 print:shadow-none print:my-0">
         {/* Top Control Bar (Hidden when printing) */}
-        <div className="no-print flex items-center justify-between px-5 py-3 bg-[#092b6b] text-white">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span className="font-bold text-xs sm:text-sm text-sky-100">
-              SCN অফিশিয়াল পেমেন্ট রিসিট (Payment Slip)
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 bg-[#092b6b] text-white">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="font-bold text-xs sm:text-sm text-sky-100 truncate">
+              SCN অফিশিয়াল পেমেন্ট রিসিট
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             <button
-              onClick={handlePrint}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white text-xs font-bold shadow transition cursor-pointer"
+              type="button"
+              onClick={() => handleSendWhatsAppJpg(false)}
+              disabled={isSendingWa}
+              className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-[#052e16] text-xs font-black shadow transition cursor-pointer"
+              title={resolvedWaPhone ? `সরাসরি +${resolvedWaPhone} চ্যাটে পাঠান` : 'WhatsApp-এ পাঠান'}
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>প্রিন্ট / PDF সেভ</span>
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>
+                {isSendingWa
+                  ? 'পাঠানো হচ্ছে...'
+                  : resolvedWaPhone
+                  ? `সরাসরি চ্যাট (+${resolvedWaPhone.slice(-11)})`
+                  : 'WhatsApp JPG'}
+              </span>
+            </button>
+            {!serverWaConfigured && supportsFileShare && (
+              <button
+                type="button"
+                onClick={() => handleSendWhatsAppJpg(true)}
+                disabled={isSendingWa}
+                className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow transition cursor-pointer"
+                title="Share থেকে সরাসরি JPG ছবি পাঠান (গ্রাহকের নম্বর কপি থাকবে)"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{isSendingWa ? '...' : 'JPG Share'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleDownloadJpg}
+              disabled={isExportingJpg}
+              className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold shadow transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isExportingJpg ? '...' : 'JPG ডাউনলোড'}</span>
             </button>
             <button
+              type="button"
+              onClick={handleThermalPrint}
+              className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#092b6b] text-xs font-bold shadow transition cursor-pointer"
+              title="Bluetooth 58mm POS থার্মাল প্রিন্টার"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>58mm POS</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white text-xs font-bold shadow transition cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>প্রিন্ট / PDF</span>
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 text-sky-200 hover:text-white rounded-lg hover:bg-white/10 transition cursor-pointer"
+              className="min-w-[38px] min-h-[38px] flex items-center justify-center text-sky-200 hover:text-white rounded-xl hover:bg-white/10 transition cursor-pointer"
               title="Close"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
+
+        {/* Page print rule: A4 single-page receipt vs 58mm Thermal POS */}
+        {printMode === 'thermal' ? (
+          <style>{`
+            @media print {
+              @page { size: 58mm auto; margin: 2mm; }
+            }
+          `}</style>
+        ) : (
+          <style>{`
+            @media print {
+              @page { size: A4 portrait; margin: 6mm; }
+              #printable-receipt {
+                break-inside: avoid;
+                page-break-inside: avoid;
+                zoom: 0.92;
+              }
+            }
+          `}</style>
+        )}
+        <div
+          className={
+            printMode === 'thermal'
+              ? 'hidden print:block w-[54mm] mx-auto font-mono text-[10px] leading-snug text-black bg-white p-1'
+              : 'hidden'
+          }
+        >
+          <div className="text-center border-b border-dashed border-black pb-1.5 mb-1.5">
+            <div className="font-bold text-xs">SCN - SHILOK CABLE</div>
+            <div>Shilok Bazar, Ranguniya</div>
+            <div>Hotline: 01815528967</div>
+          </div>
+          <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5">
+            <div>RCP: {receipt.id}</div>
+            <div>Date: {formattedDate}</div>
+            <div>Month: {receipt.month}</div>
+            {receipt.paidUntilMonth && <div>Paid Until: {receipt.paidUntilMonth}</div>}
+          </div>
+          <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5">
+            <div className="font-bold">{receipt.clientName}</div>
+            {isDish && client?.fatherName && <div>Father: {client.fatherName}</div>}
+            <div>ID: {receipt.clientId}</div>
+            <div>{isDish ? 'Card' : 'PPPoE'}: {receipt.pppoeUsername}</div>
+            {client?.mobile && <div>Mob: {client.mobile}</div>}
+          </div>
+          <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5">
+            <div className="flex justify-between">
+              <span>Pkg Fee:</span>
+              <span>Tk {packageFee}</span>
+            </div>
+            {discountApplied > 0 && (
+              <div className="flex justify-between">
+                <span>Discount:</span>
+                <span>-Tk {discountApplied}</span>
+              </div>
+            )}
+            <div className="flex justify-between">
+              <span>Prev Due:</span>
+              <span>Tk {previousDue}</span>
+            </div>
+            <div className="flex justify-between font-bold text-xs border-t border-black pt-0.5">
+              <span>PAID ({receipt.method}):</span>
+              <span>Tk {receipt.amount}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Rem Due:</span>
+              <span>Tk {receipt.newDueRemaining}</span>
+            </div>
+          </div>
+          <div className="text-center space-y-1">
+            <div>By: {receipt.collectorName}</div>
+            {qrDataUrl && (
+              <img src={qrDataUrl} alt="QR" className="w-20 h-20 mx-auto" />
+            )}
+            <div className="font-bold">Thank You!</div>
+          </div>
+        </div>
+
+        <div className={printMode === 'thermal' ? 'no-print' : ''}>
+        {/* 1-Tap Quick WhatsApp JPG Send Card after fresh payment */}
+        {showQuickSendPrompt && (
+          <div className="no-print px-4 sm:px-5 py-3.5 bg-gradient-to-r from-emerald-50 via-[#dcfce7] to-emerald-50 border-b-2 border-emerald-300 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#25D366] text-[#052e16] flex items-center justify-center shrink-0 shadow-xs">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black text-emerald-950">
+                    পেমেন্ট সফল (৳{receipt.amount}) — সরাসরি WhatsApp-এ JPG রশিদ পাঠান
+                  </div>
+                  <div className="text-[11px] font-semibold text-emerald-900 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {serverWaConfigured && resolvedWaPhone ? (
+                      <span>
+                        WhatsApp Cloud API সক্রিয় • ক্লিক করলেই সরাসরি +{resolvedWaPhone} নম্বরে আসল JPG রশিদ ও টেক্সট চলে যাবে।
+                      </span>
+                    ) : resolvedWaPhone ? (
+                      <span>
+                        {supportsFileShare
+                          ? `"সরাসরি চ্যাট" চাপলে সরাসরি ক্লায়েন্টের (${receipt.clientName} · +${resolvedWaPhone}) চ্যাট খুলবে ও JPG ফোনে সেভ হবে (চ্যাটে 📎/Gallery থেকে দিন)। আর "JPG Share" দিলে ছবি অটো অ্যাটাচ হবে ও নম্বর কপি থাকবে।`
+                          : `ক্লিক করলে +${resolvedWaPhone} চ্যাট খুলবে — মেসেজ বক্সে Ctrl+V (Paste) চাপলেই JPG ছবি যুক্ত হবে!`}
+                      </span>
+                    ) : (
+                      <span>
+                        গ্রাহকের সঠিক WhatsApp নম্বর পাওয়া যায়নি — নিচে নম্বর লিখুন:
+                      </span>
+                    )}
+                    {resolvedWaPhone && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingWaPhone((v) => !v)}
+                        className="underline font-bold text-emerald-800 hover:text-emerald-950 cursor-pointer"
+                      >
+                        {editingWaPhone ? 'বন্ধ করুন' : 'নম্বর বদলান'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSendWhatsAppJpg(false)}
+                  disabled={isSendingWa}
+                  className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs sm:text-sm font-black shadow-md transition cursor-pointer"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>
+                    {serverWaConfigured && resolvedWaPhone
+                      ? 'সরাসরি WhatsApp-এ পাঠান'
+                      : resolvedWaPhone
+                      ? `সরাসরি চ্যাট (+${resolvedWaPhone.slice(-11)})`
+                      : preGeneratedJpg
+                      ? 'WhatsApp-এ JPG শেয়ার'
+                      : 'JPG তৈরি হচ্ছে...'}
+                  </span>
+                </button>
+                {!serverWaConfigured && supportsFileShare && (
+                  <button
+                    type="button"
+                    onClick={() => handleSendWhatsAppJpg(true)}
+                    disabled={isSendingWa}
+                    className="min-h-[44px] flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-400 text-xs sm:text-sm font-black transition cursor-pointer"
+                    title="মোবাইলের Share থেকে আসল JPG ছবি + টেক্সট অ্যাটাচ করুন (নম্বর কপি থাকবে)"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>JPG অটো-অ্যাটাচ (Share)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleDownloadJpg}
+                  disabled={isExportingJpg}
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>JPG সেভ</span>
+                </button>
+              </div>
+            </div>
+
+            {(!resolvedWaPhone || editingWaPhone) && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={customWaPhone}
+                  onChange={(e) => setCustomWaPhone(e.target.value)}
+                  placeholder="গ্রাহকের WhatsApp নম্বর লিখুন (যেমন: 018XXXXXXXX)"
+                  className="flex-1 min-h-[38px] bg-white border border-emerald-300 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {statusBannerText && (
+          <div className="no-print px-4 sm:px-5 py-2 text-xs font-bold flex items-center justify-between gap-2 border-b bg-emerald-50 text-emerald-900 border-emerald-200">
+            <span>{statusBannerText}</span>
+            {client?.mobile && client.mobile !== '-' && (
+              <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                মোবাইল: {client.mobile}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Printable Receipt Body */}
         <div id="printable-receipt" className="relative bg-gradient-to-b from-[#e0f2fe] via-white to-[#eff6ff] overflow-hidden">
@@ -118,7 +499,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               {/* Globe & Telecom Tower Illustration Accent */}
               <div className="hidden sm:flex items-center gap-2 opacity-90">
                 <div className="relative w-16 h-16 rounded-full bg-gradient-to-tr from-blue-600 to-sky-400 p-1 shadow-lg flex items-center justify-center border-2 border-white">
-                  <Globe className="w-10 h-10 text-white/90 animate-pulse" />
+                  <Globe className="w-10 h-10 text-white/90" />
                 </div>
                 <svg viewBox="0 0 60 80" className="w-12 h-16 text-[#092b6b]" fill="none">
                   <path d="M30 14 L18 75 M30 14 L42 75 M22 50 L38 50 M25 34 L35 34 M20 64 L40 64" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
@@ -203,9 +584,9 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                   <span className="col-span-8 font-bold font-mono text-slate-900">: {client?.mobile || '—'}</span>
                 </div>
                 <div className="grid grid-cols-12">
-                  <span className="col-span-4 font-bold text-[#092b6b]">IP / PPPoE</span>
+                  <span className="col-span-4 font-bold text-[#092b6b]">{isDish ? 'Card No' : 'IP / PPPoE'}</span>
                   <span className="col-span-8 font-bold font-mono text-[#0d47a1]">
-                    : {receipt.pppoeUsername} {client?.ipAddress ? `(${client.ipAddress})` : ''}
+                    : {receipt.pppoeUsername} {!isDish && client?.ipAddress ? `(${client.ipAddress})` : ''}
                   </span>
                 </div>
               </div>
@@ -213,13 +594,18 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               {/* Right 4 cols: Package Pill & Status */}
               <div className="md:col-span-4 flex flex-col items-center justify-center space-y-2.5 text-center">
                 <div className="flex items-center gap-2 text-[#092b6b] font-extrabold text-sm">
-                  <Wifi className="w-6 h-6 text-[#0284c7]" />
+                  {isDish ? <Tv className="w-6 h-6 text-purple-600" /> : <Wifi className="w-6 h-6 text-[#0284c7]" />}
                   <span>Package</span>
                 </div>
 
                 <div className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-[#0d47a1] to-[#0284c7] text-white shadow-md">
-                  <span className="text-xl font-black">৳ {client?.monthlyFee || receipt.amount}</span>
+                  <span className="text-xl font-black">৳ {netMonthlyBill}</span>
                   <span className="text-xs font-semibold opacity-90"> / Month</span>
+                  {discountApplied > 0 && (
+                    <div className="text-[10px] font-bold text-amber-200 mt-0.5">
+                      প্যাকেজ ৳{packageFee} − ছাড় ৳{discountApplied}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 text-xs font-bold text-[#092b6b]">
@@ -258,10 +644,28 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                     <tr>
                       <td className="py-2.5 px-4 flex items-center gap-2 border-r border-slate-200">
                         <Calendar className="w-4 h-4 text-blue-600" />
-                        <span>{receipt.month} Bill</span>
+                        <span>{receipt.month} Package Fee</span>
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono">৳ {monthlyBill}</td>
+                      <td className="py-2.5 px-4 text-right font-mono">৳ {packageFee}</td>
                     </tr>
+                    {discountApplied > 0 && (
+                      <tr className="bg-emerald-50/70 text-emerald-800 font-bold">
+                        <td className="py-2 px-4 flex items-center gap-2 border-r border-emerald-200">
+                          <BadgeDollarSign className="w-4 h-4 text-emerald-700" />
+                          <span>Admin Monthly Discount</span>
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono">- ৳ {discountApplied}</td>
+                      </tr>
+                    )}
+                    {receipt.advanceUsedAtPayment && receipt.advanceUsedAtPayment > 0 && (
+                      <tr className="bg-emerald-50/70 text-emerald-800 font-bold">
+                        <td className="py-2 px-4 flex items-center gap-2 border-r border-emerald-200">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                          <span>Prior Advance Adjusted (পূর্বের অগ্রিম)</span>
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono">- ৳ {receipt.advanceUsedAtPayment}</td>
+                      </tr>
+                    )}
                     <tr className="bg-[#dbeafe]/70 text-[#092b6b] font-extrabold">
                       <td className="py-2.5 px-4 flex items-center gap-2 border-r border-blue-200">
                         <Calculator className="w-4 h-4 text-[#092b6b]" />
@@ -272,21 +676,51 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                     <tr className="bg-[#dcfce7] text-emerald-900 font-black">
                       <td className="py-2.5 px-4 flex items-center gap-2 border-r border-emerald-200">
                         <BadgeDollarSign className="w-4 h-4 text-emerald-700" />
-                        <span>Paid ({receipt.method})</span>
+                        <span>
+                          Paid ({receipt.method})
+                          {receipt.settledWithDiscount
+                            ? isDish
+                              ? ' • ৩ মাস (৳৫০০ অফার)'
+                              : ' • 3M Package'
+                            : ''}
+                        </span>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-base text-emerald-700">
                         ৳ {receipt.amount}
                       </td>
                     </tr>
-                    <tr>
-                      <td className="py-2.5 px-4 flex items-center gap-2 border-r border-slate-200">
-                        <CheckCircle2 className="w-4 h-4 text-blue-600" />
-                        <span>Remaining Due</span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
-                        ৳ {receipt.newDueRemaining}
-                      </td>
-                    </tr>
+                    {receipt.paidUntilMonth && (
+                      <tr className="bg-purple-50 text-purple-950 font-bold">
+                        <td className="py-2 px-4 flex items-center gap-2 border-r border-purple-200">
+                          <Calendar className="w-4 h-4 text-purple-700" />
+                          <span>Paid Until Month</span>
+                        </td>
+                        <td className="py-2 px-4 text-right font-extrabold text-purple-900">
+                          {receipt.paidUntilMonth} পর্যন্ত
+                        </td>
+                      </tr>
+                    )}
+                    {receipt.newAdvanceBalance && receipt.newAdvanceBalance > 0 ? (
+                      <tr className="bg-emerald-50 text-emerald-900 font-extrabold">
+                        <td className="py-2.5 px-4 flex items-center gap-2 border-r border-emerald-200">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                          <span>Advance Credit (পরবর্তী মাসে জমা থাকবে)</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700">
+                          ৳ {receipt.newAdvanceBalance}
+                        </td>
+                      </tr>
+                    ) : (
+                      <tr>
+                        <td className="py-2.5 px-4 flex items-center gap-2 border-r border-slate-200">
+                          <CheckCircle2 className="w-4 h-4 text-blue-600" />
+                          <span>Remaining Due</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
+                          ৳ {receipt.newDueRemaining}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -327,11 +761,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 </div>
                 <div>
                   <div className="text-[10px] text-[#0d47a1] font-semibold">Collected By :</div>
-                  <div className="font-extrabold text-[#092b6b] text-xs leading-tight">
-                    {receipt.collectorId === 'C1' ? 'Collector-1' : 'Collector-2'}
+                  <div className="font-extrabold text-[#092b6b] text-xs leading-tight truncate max-w-[140px]">
+                    {receipt.collectorName}
                   </div>
-                  <div className="text-[10px] text-slate-600 truncate max-w-[110px]">
-                    {receipt.collectorName.split(' ')[0]}
+                  <div className="text-[10px] text-slate-600 font-mono">
+                    ID: {receipt.collectorId}
                   </div>
                 </div>
               </div>
@@ -377,9 +811,10 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
 
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-200">
               <Globe className="w-3.5 h-3.5 text-sky-300" />
-              <span>সবার জন্য ইন্টারনেট</span>
+              <span>{isDish ? 'সবার জন্য বিনোদন ও ডিশ সেবা' : 'সবার জন্য ইন্টারনেট'}</span>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

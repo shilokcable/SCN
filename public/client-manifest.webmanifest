@@ -1,0 +1,33 @@
+{
+  "id": "/client/",
+  "name": "SCN Client - গ্রাহক অ্যাপ",
+  "short_name": "SCN Client",
+  "description": "Shilok Cable Network গ্রাহক অ্যাপ — মাসিক বিল, ডিজিটাল রশিদ, রাউটার অ্যাক্সেস ও টেকনিশিয়ান সাপোর্ট।",
+  "theme_color": "#4c1d95",
+  "background_color": "#2e1065",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "scope": "/client/",
+  "start_url": "/client/",
+  "categories": ["utilities", "finance"],
+  "icons": [
+    {
+      "src": "/client-pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/client-pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/client-pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

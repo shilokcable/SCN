@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="clientUltraBg" cx="50%" cy="46%" r="70%">
+      <stop offset="0%" stop-color="#5b21b6" />
+      <stop offset="55%" stop-color="#2e1065" />
+      <stop offset="100%" stop-color="#13052e" />
+    </radialGradient>
+    <linearGradient id="holoArc" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="50%" stop-color="#c084fc" />
+      <stop offset="100%" stop-color="#fbbf24" />
+    </linearGradient>
+    <linearGradient id="clientChrome" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ddd6fe" />
+    </linearGradient>
+    <filter id="violetGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#clientUltraBg)" />
+  <rect x="26" y="26" width="460" height="460" rx="96" stroke="#a855f7" stroke-width="4" opacity="0.6" filter="url(#violetGlow)" />
+  <path d="M126 202 A172 172 0 0 1 386 202" stroke="url(#holoArc)" stroke-width="22" stroke-linecap="round" filter="url(#violetGlow)" />
+  <path d="M168 242 A116 116 0 0 1 344 242" stroke="#38bdf8" stroke-width="20" stroke-linecap="round" filter="url(#violetGlow)" />
+  <path d="M210 280 A60 60 0 0 1 302 280" stroke="#fbbf24" stroke-width="18" stroke-linecap="round" filter="url(#violetGlow)" />
+  <text x="256" y="388" text-anchor="middle" fill="url(#clientChrome)" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="116" letter-spacing="4" filter="url(#violetGlow)">
+    SCN
+  </text>
+  <path d="M396 364 L430 378 V406 C430 426 414 442 396 450 C378 442 362 426 362 406 V378 Z" fill="#10b981" stroke="#6ee7b7" stroke-width="4" filter="url(#violetGlow)" />
+</svg>

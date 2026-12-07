@@ -1,478 +1,700 @@
-import { Client, Collector, CollectionRecord, EditRequest } from '../types/isp';
+import {
+  AppSyncState,
+  AuthSession,
+  BusinessLine,
+  Client,
+  Collector,
+  CollectorSettlement,
+  CollectionRecord,
+  Complaint,
+  ComplaintStatus,
+  EditRequest,
+  ExpenseRecord,
+  InventoryCategory,
+  InventoryItem,
+  InventoryLog,
+  MikrotikConfig,
+  MonthlySnapshot,
+  NoticeTarget,
+  PortalNotice,
+  PortalPasswords,
+  RouterConfig,
+  UserRole,
+  WhatsAppConfig,
+} from '../types/isp';
+import {
+  compareMonths,
+  getCalendarCurrentMonthBn,
+  getExpectedBillingMonthBn,
+  getNextMonthName,
+} from './months';
 
-const STORAGE_KEYS = {
+const WIFI_STORAGE_KEYS = {
   CLIENTS: 'scn_isp_clients_v2',
   COLLECTIONS: 'scn_isp_collections_v2',
   EDIT_REQUESTS: 'scn_isp_edit_requests_v2',
   CURRENT_MONTH: 'scn_isp_current_month',
+  AREAS: 'scn_isp_areas_v1',
+  SUB_AREAS: 'scn_isp_subareas_v1',
+  EXPENSES: 'scn_isp_expenses_v1',
+  SETTLEMENTS: 'scn_isp_settlements_v1',
+  SNAPSHOTS: 'scn_isp_snapshots_v1',
 };
+
+const DISH_STORAGE_KEYS = {
+  CLIENTS: 'scn_dish_clients_v1',
+  COLLECTIONS: 'scn_dish_collections_v1',
+  EDIT_REQUESTS: 'scn_dish_edit_requests_v1',
+  CURRENT_MONTH: 'scn_dish_current_month',
+  AREAS: 'scn_dish_areas_v1',
+  SUB_AREAS: 'scn_dish_subareas_v1',
+  EXPENSES: 'scn_dish_expenses_v1',
+  SETTLEMENTS: 'scn_dish_settlements_v1',
+  SNAPSHOTS: 'scn_dish_snapshots_v1',
+};
+
+const SHARED_STORAGE_KEYS = {
+  COMPLAINTS: 'scn_isp_complaints_v1',
+  PASSWORDS: 'scn_isp_portal_passwords_v1',
+  COLLECTORS: 'scn_isp_collectors_v2',
+  WHATSAPP_CONFIG: 'scn_whatsapp_config_v1',
+  NOTICES: 'scn_isp_notices_v1',
+  INVENTORY: 'scn_isp_inventory_v1',
+  INVENTORY_LOGS: 'scn_isp_inventory_logs_v1',
+  MIKROTIK_CONFIG: 'scn_isp_mikrotik_config_v1',
+  DUE_REMINDED: 'scn_isp_due_reminded_v1',
+  AUTH_SESSION: 'scn_auth_session_v1',
+  GAS_URL: 'scn_isp_gas_script_url',
+  DELETED_IDS: 'scn_isp_deleted_ids_v1',
+};
+
+type DeletedCategoryKey =
+  | 'clients'
+  | 'collections'
+  | 'expenses'
+  | 'settlements'
+  | 'notices'
+  | 'inventory'
+  | 'collectors'
+  | 'wifiAreas'
+  | 'dishAreas';
+
+export type DeletedIdsStore = Partial<Record<DeletedCategoryKey, string[]>>;
+
+export function getDeletedIds(): DeletedIdsStore {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.DELETED_IDS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as DeletedIdsStore;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDeletedIds(next: DeletedIdsStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SHARED_STORAGE_KEYS.DELETED_IDS, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function recordDeletedId(category: DeletedCategoryKey, id: string): void {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+  const current = getDeletedIds();
+  const list = Array.isArray(current[category]) ? current[category] : [];
+  if (!list.some((item) => item.trim().toLowerCase() === cleanId.toLowerCase())) {
+    const updated = [...list, cleanId].slice(-300);
+    saveDeletedIds({ ...current, [category]: updated });
+  }
+}
+
+export function clearDeletedClientIds(ids: string[]): void {
+  if (!ids.length) return;
+  const current = getDeletedIds();
+  if (!Array.isArray(current.clients) || current.clients.length === 0) return;
+  const idSet = new Set(ids);
+  const remaining = current.clients.filter((id) => !idSet.has(id));
+  if (remaining.length !== current.clients.length) {
+    saveDeletedIds({ ...current, clients: remaining });
+  }
+}
+
+export function clearDeletedAreaName(areaName: string, business: BusinessLine = 'wifi'): void {
+  const clean = areaName.trim().toLowerCase();
+  if (!clean) return;
+  const category: DeletedCategoryKey = business === 'dish' ? 'dishAreas' : 'wifiAreas';
+  const current = getDeletedIds();
+  const list = Array.isArray(current[category]) ? current[category] : [];
+  const remaining = list.filter((item) => item.trim().toLowerCase() !== clean);
+  if (remaining.length !== list.length) {
+    saveDeletedIds({ ...current, [category]: remaining });
+  }
+}
+
+export const SYNC_META_KEYS = {
+  PENDING_PUSH: 'scn_pending_local_sync_v1',
+  LAST_MUTATION_AT: 'scn_last_local_mutation_at_v1',
+};
+
+let suppressMutationTracking = false;
+
+export function markLocalMutation(): number {
+  if (suppressMutationTracking || typeof window === 'undefined') return 0;
+  const now = Date.now();
+  try {
+    localStorage.setItem(SYNC_META_KEYS.PENDING_PUSH, '1');
+    localStorage.setItem(SYNC_META_KEYS.LAST_MUTATION_AT, String(now));
+  } catch {
+    // ignore storage quota errors
+  }
+  return now;
+}
+
+export function hasPendingLocalMutation(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(SYNC_META_KEYS.PENDING_PUSH) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function getLastLocalMutationAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(SYNC_META_KEYS.LAST_MUTATION_AT);
+    return raw ? Number(raw) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function clearPendingLocalMutation(atMs?: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (atMs && getLastLocalMutationAt() > atMs) {
+      // A newer local mutation occurred while the push was in flight; keep dirty flag set
+      return;
+    }
+    localStorage.removeItem(SYNC_META_KEYS.PENDING_PUSH);
+  } catch {
+    // ignore
+  }
+}
+
+export const DEFAULT_PORTAL_PASSWORDS: PortalPasswords = {
+  admin: 'admin123',
+  collector_1: '1234',
+  collector_2: '5678',
+  technician: 'tech123',
+  clientDefault: 'client123',
+};
+
+export const WIFI_PACKAGES = [
+  { name: '20 Mbps', fee: 500 },
+  { name: '50 Mbps', fee: 700 },
+  { name: '80 Mbps', fee: 800 },
+  { name: '100 Mbps', fee: 1000 },
+] as const;
+
+export const DISH_PACKAGES = [
+  { name: 'ডিশ ক্যাবল টিভি (৳২০০/মাস)', fee: 200 },
+] as const;
 
 export const INITIAL_COLLECTORS: Collector[] = [
   {
     id: 'C1',
-    name: 'জামাল আহমেদ (কালেক্টর ১)',
+    name: 'Sidul Barua',
     phone: '01819-876543',
     pin: '1234',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
+    avatar: '',
     areaAssigned: 'শিলক বাজার ও কলেজ রোড',
   },
   {
     id: 'C2',
-    name: 'কামাল হোসেন (কালেক্টর ২)',
-    phone: '01817-234567',
+    name: 'Jabed Hossain',
+    phone: '01815528967',
     pin: '5678',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
+    avatar: '',
     areaAssigned: 'দক্ষিণ শিলক ও পাহাড়তলী',
   },
 ];
 
-export const INITIAL_CLIENTS: Client[] = [
-  {
-    id: 'SCN-0001',
-    serial: 1,
-    status: 'active',
-    connectionDate: '2023-01-10',
-    ipAddress: '192.168.88.11',
-    pppoeUsername: 'sb-jamalNT',
-    clientName: 'জামাল উদ্দিন চৌধুরী',
-    fatherName: 'মরহুম নুরুল ইসলাম',
-    address: 'শিলক বাজার মেইন রোড, দোকান নং ০৪',
-    area: 'শিলক বাজার',
-    boxNo: 'BOX-01 (TJ-02)',
-    mobile: '01811-223344',
-    packageSpeed: '15 Mbps Unlimited',
-    monthlyFee: 800,
-    previousDue: 0,
-    currentMonthBill: 800,
-    paidThisMonth: 800,
-    lastPaymentDate: '2026-11-01',
-    lastPaymentCollector: 'জামাল আহমেদ (কালেক্টর ১)',
-    assignedCollectorId: 'C1',
-    router: {
-      ip: '192.168.0.1',
-      username: 'admin',
-      password: 'scn@jamal2024',
-      wifiSsid: 'SCN_Jamal_5G',
-      wifiPassword: 'shilokcable789',
-      model: 'TP-Link Archer C6 Dual-Band',
-    },
-    kyc: {
-      nidNumber: '19871518293000412',
-      photoUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01822-998877',
-      occupation: 'ব্যবসায়ী (শিলক বাজার সমিতি)',
-      notes: 'ফাইবার কানেকশন অপটিক্যাল নোড ০১',
-    },
-  },
-  {
-    id: 'SCN-0002',
-    serial: 2,
-    status: 'active',
-    connectionDate: '2023-03-15',
-    ipAddress: '192.168.88.14',
-    pppoeUsername: 'sb-monir02',
-    clientName: 'মো. মনিরুল ইসলাম',
-    fatherName: 'আব্দুল মোতালেব',
-    address: 'দক্ষিণ শিলক, মাস্টার পাড়া, বাড়ি-১২',
-    area: 'দক্ষিণ শিলক',
-    boxNo: 'BOX-03 (TJ-01)',
-    mobile: '01712-334455',
-    packageSpeed: '10 Mbps Standard',
-    monthlyFee: 500,
-    previousDue: 500,
-    currentMonthBill: 500,
-    paidThisMonth: 0,
-    assignedCollectorId: 'C2',
-    router: {
-      ip: '192.168.1.1',
-      username: 'admin',
-      password: 'user@monir2023',
-      wifiSsid: 'SCN_Monir_Home',
-      wifiPassword: 'monirfiberpass',
-      model: 'Tenda F3 300Mbps',
-    },
-    kyc: {
-      nidNumber: '19921518293000889',
-      photoUrl: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01711-002233',
-      occupation: 'শিক্ষক',
-      notes: 'বকেয়া ১ মাসের আছে, দ্রুত তাগাদা দিতে হবে',
-    },
-  },
-  {
-    id: 'SCN-0003',
-    serial: 3,
-    status: 'active',
-    connectionDate: '2023-05-20',
-    ipAddress: '192.168.88.19',
-    pppoeUsername: 'sb-kamrul_doc',
-    clientName: 'ডা. কামরুল হাসান',
-    fatherName: 'ডা. সাইদুর রহমান',
-    address: 'কলেজ রোড, সেবা ক্লিনিক সংলগ্ন',
-    area: 'কলেজ রোড',
-    boxNo: 'BOX-02 (TJ-04)',
-    mobile: '01913-445566',
-    packageSpeed: '25 Mbps Corporate',
-    monthlyFee: 1200,
-    previousDue: 0,
-    currentMonthBill: 1200,
-    paidThisMonth: 1200,
-    lastPaymentDate: '2026-11-02',
-    lastPaymentCollector: 'কামাল হোসেন (কালেক্টর ২)',
-    assignedCollectorId: 'C1',
-    router: {
-      ip: '192.168.31.1',
-      username: 'admin',
-      password: 'clinic@router99',
-      wifiSsid: 'Sheba_Clinic_SCN',
-      wifiPassword: 'shebaclinicfast',
-      model: 'Mi Router 4A Gigabit Edition',
-    },
-    kyc: {
-      nidNumber: '19851518293000551',
-      photoUrl: 'https://images.unsplash.com/photo-1537368910025-700350fe46c7?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01912-887766',
-      occupation: 'চিকিৎসক',
-      notes: 'ভিআইপি ক্লায়েন্ট, নির্বিঘ্ন সেবা আবশ্যক',
-    },
-  },
-  {
-    id: 'SCN-0004',
-    serial: 4,
-    status: 'active',
-    connectionDate: '2023-08-01',
-    ipAddress: '192.168.88.22',
-    pppoeUsername: 'sb-delowar44',
-    clientName: 'দেলোয়ার হোসেন',
-    fatherName: 'হাজী সামসুল হক',
-    address: 'পাহাড়তলী জামে মসজিদ সংলগ্ন',
-    area: 'পাহাড়তলী',
-    boxNo: 'BOX-05 (TJ-03)',
-    mobile: '01820-556677',
-    packageSpeed: '10 Mbps Standard',
-    monthlyFee: 500,
-    previousDue: 1000,
-    currentMonthBill: 500,
-    paidThisMonth: 0,
-    assignedCollectorId: 'C2',
-    router: {
-      ip: '192.168.1.1',
-      username: 'admin',
-      password: 'adminpassword123',
-      wifiSsid: 'Delowar_WiFi_SCN',
-      wifiPassword: 'delowarpass99',
-      model: 'Totolink A720R AC1200',
-    },
-    kyc: {
-      nidNumber: '19901518293000774',
-      photoUrl: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01819-112233',
-      occupation: 'প্রবাসী পরিবার',
-      notes: '২ মাসের বকেয়া জমে আছে',
-    },
-  },
-  {
-    id: 'SCN-0005',
-    serial: 5,
-    status: 'active',
-    connectionDate: '2023-11-12',
-    ipAddress: '192.168.88.29',
-    pppoeUsername: 'sb-fatema_home',
-    clientName: 'ফাতেমা বেগম',
-    fatherName: 'মওলানা এনামুল হক',
-    address: 'মধ্যপাড়া, কাজী বাড়ি রোড',
-    area: 'মধ্যপাড়া',
-    boxNo: 'BOX-04 (TJ-02)',
-    mobile: '01614-667788',
-    packageSpeed: '20 Mbps Ultra',
-    monthlyFee: 1000,
-    previousDue: 0,
-    currentMonthBill: 1000,
-    paidThisMonth: 0,
-    assignedCollectorId: 'C1',
-    router: {
-      ip: '192.168.0.1',
-      username: 'admin',
-      password: 'fatema@router55',
-      wifiSsid: 'SCN_Fatema_Fiber',
-      wifiPassword: 'fatema7890wifi',
-      model: 'Mercusys AC12G Gigabit',
-    },
-    kyc: {
-      nidNumber: '19951518293000998',
-      photoUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01611-334455',
-      occupation: 'গৃহিণী',
-      notes: 'নিয়মিত চলতি মাসের ৫ তারিখের মধ্যে পেমেন্ট করে',
-    },
-  },
-  {
-    id: 'SCN-0006',
-    serial: 6,
-    status: 'inactive',
-    connectionDate: '2024-02-18',
-    ipAddress: '192.168.88.35',
-    pppoeUsername: 'sb-shakil_off',
-    clientName: 'শাকিল আহমেদ',
-    fatherName: 'আনোয়ার হোসেন',
-    address: 'বাবুনগর রোড, গ্রামীণ ব্যাংক সংলগ্ন',
-    area: 'বাবুনগর',
-    boxNo: 'BOX-06 (TJ-01)',
-    mobile: '01833-778899',
-    packageSpeed: '10 Mbps Standard',
-    monthlyFee: 500,
-    previousDue: 1500,
-    currentMonthBill: 0, // Inactive lines do not accumulate bill when status is off
-    paidThisMonth: 0,
-    assignedCollectorId: 'C2',
-    router: {
-      ip: '192.168.1.1',
-      username: 'admin',
-      password: 'shakiladmin88',
-      wifiSsid: 'Shakil_Net_SCN',
-      wifiPassword: 'shakilpass00',
-      model: 'TP-Link TL-WR841N',
-    },
-    kyc: {
-      nidNumber: '19981518293000332',
-      photoUrl: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01815-556677',
-      occupation: 'ছাত্র',
-      notes: 'সংযোগ সাময়িক বন্ধ (লাইন কাট হয়েছে বকেয়া পরিশোধ না করায়)',
-    },
-  },
-  {
-    id: 'SCN-0007',
-    serial: 7,
-    status: 'active',
-    connectionDate: '2024-04-05',
-    ipAddress: '192.168.88.40',
-    pppoeUsername: 'sb-salma99',
-    clientName: 'সালমা আক্তার',
-    fatherName: 'রফিকুল ইসলাম',
-    address: 'শিলক বাজার, স্টেশন রোড পূর্ব',
-    area: 'শিলক বাজার',
-    boxNo: 'BOX-01 (TJ-05)',
-    mobile: '01515-889900',
-    packageSpeed: '15 Mbps Unlimited',
-    monthlyFee: 800,
-    previousDue: 0,
-    currentMonthBill: 800,
-    paidThisMonth: 0,
-    assignedCollectorId: 'C1',
-    router: {
-      ip: '192.168.0.1',
-      username: 'admin',
-      password: 'salmarouter@123',
-      wifiSsid: 'SCN_Salma_Home',
-      wifiPassword: 'salmafiberwifi',
-      model: 'D-Link DIR-825 Dual Band',
-    },
-    kyc: {
-      nidNumber: '19941518293000665',
-      photoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01511-223344',
-      occupation: 'এনজিও কর্মকর্তা',
-      notes: 'অনলাইন মিটিং ও ব্রডব্যান্ড কাজ করেন',
-    },
-  },
-  {
-    id: 'SCN-0008',
-    serial: 8,
-    status: 'active',
-    connectionDate: '2024-07-22',
-    ipAddress: '192.168.88.48',
-    pppoeUsername: 'sb-rashid_shop',
-    clientName: 'হাজী হারুনুর রশিদ',
-    fatherName: 'মরহুম আফসার উদ্দিন',
-    address: 'দক্ষিণ শিলক, নতুন ব্রিজ সংলগ্ন শপ',
-    area: 'দক্ষিণ শিলক',
-    boxNo: 'BOX-03 (TJ-03)',
-    mobile: '01818-990011',
-    packageSpeed: '30 Mbps SuperFast',
-    monthlyFee: 1500,
-    previousDue: 0,
-    currentMonthBill: 1500,
-    paidThisMonth: 1500,
-    lastPaymentDate: '2026-11-01',
-    lastPaymentCollector: 'জামাল আহমেদ (কালেক্টর ১)',
-    assignedCollectorId: 'C2',
-    router: {
-      ip: '192.168.1.1',
-      username: 'admin',
-      password: 'harun@adminpass',
-      wifiSsid: 'Rashid_Hardware_SCN',
-      wifiPassword: 'harunsuperpass',
-      model: 'Netgear Nighthawk R6700',
-    },
-    kyc: {
-      nidNumber: '19791518293000219',
-      photoUrl: 'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=300&q=80',
-      emergencyContact: '01812-445566',
-      occupation: 'হার্ডওয়্যার ব্যবসায়ী',
-      notes: 'সিসিটিভি ক্যামেরার সাথে কানেক্টেড',
-    },
-  },
-];
+export const DEFAULT_WHATSAPP_CONFIG: WhatsAppConfig = {
+  businessNumber: '01815528967',
+  autoSendOnPayment: true,
+  includeQrNotice: true,
+};
 
-export const INITIAL_COLLECTIONS: CollectionRecord[] = [
-  {
-    id: 'RCP-202611-0001',
-    clientId: 'SCN-0001',
-    clientName: 'জামাল উদ্দিন চৌধুরী',
-    pppoeUsername: 'sb-jamalNT',
-    collectorId: 'C1',
-    collectorName: 'জামাল আহমেদ (কালেক্টর ১)',
-    amount: 800,
-    month: 'নভেম্বর ২০২৬',
-    date: '2026-11-01T10:30:00.000Z',
-    method: 'Cash',
-    previousDueAtPayment: 800,
-    newDueRemaining: 0,
-    status: 'completed',
-    notes: 'নভেম্বর মাসের ফুল পেমেন্ট পরিশোধিত',
-  },
-  {
-    id: 'RCP-202611-0002',
-    clientId: 'SCN-0003',
-    clientName: 'ডা. কামরুল হাসান',
-    pppoeUsername: 'sb-kamrul_doc',
-    collectorId: 'C2',
-    collectorName: 'কামাল হোসেন (কালেক্টর ২)',
-    amount: 1200,
-    month: 'নভেম্বর ২০২৬',
-    date: '2026-11-02T11:15:00.000Z',
-    method: 'bKash',
-    transactionId: 'BK9X87214',
-    previousDueAtPayment: 1200,
-    newDueRemaining: 0,
-    status: 'completed',
-    notes: 'বিকাশ পেমেন্ট রিসিভ করা হয়েছে',
-  },
-  {
-    id: 'RCP-202611-0003',
-    clientId: 'SCN-0008',
-    clientName: 'হাজী হারুনুর রশিদ',
-    pppoeUsername: 'sb-rashid_shop',
-    collectorId: 'C1',
-    collectorName: 'জামাল আহমেদ (কালেক্টর ১)',
-    amount: 1500,
-    month: 'নভেম্বর ২০২৬',
-    date: '2026-11-01T16:45:00.000Z',
-    method: 'Cash',
-    previousDueAtPayment: 1500,
-    newDueRemaining: 0,
-    status: 'completed',
-    notes: 'দোকান থেকে ক্যাশ কালেকশন',
-  },
-];
+export const INITIAL_CLIENTS: Client[] = [];
 
-export const INITIAL_EDIT_REQUESTS: EditRequest[] = [
-  {
-    id: 'REQ-001',
-    receiptId: 'RCP-202611-0001',
-    clientId: 'SCN-0001',
-    clientName: 'জামাল উদ্দিন চৌধুরী',
-    collectorId: 'C1',
-    collectorName: 'জামাল আহমেদ (কালেক্টর ১)',
-    originalAmount: 800,
-    requestedAmount: 700,
-    reason: 'গ্রাহক ১০০ টাকার ডিসকাউন্ট কুপন দিয়েছিলেন যা বিলের সময় যোগ করা হয়নি।',
-    requestedAt: '2026-11-01T14:20:00.000Z',
-    status: 'pending',
-  },
-];
+export const INITIAL_COLLECTIONS: CollectionRecord[] = [];
 
-// LocalStorage Helpers
-export function getClients(): Client[] {
+export const INITIAL_EDIT_REQUESTS: EditRequest[] = [];
+
+// ============== DISH (CABLE TV) SEPARATE LEDGER ==============
+export const INITIAL_DISH_CLIENTS: Client[] = [];
+
+export const INITIAL_DISH_COLLECTIONS: CollectionRecord[] = [];
+
+export const INITIAL_DISH_EDIT_REQUESTS: EditRequest[] = [];
+
+// ============== INITIAL COMPLAINTS ==============
+export const INITIAL_COMPLAINTS: Complaint[] = [];
+
+const CLEAN_SLATE_KEY = 'scn_clean_slate_v3';
+
+const ROUTER_PPPOE_SYNC_V1_KEY = 'scn_router_pppoe_sync_v1';
+
+const INITIAL_DUES_CLEARED_V1_KEY = 'scn_initial_dues_cleared_v1';
+
+const BOX_NO_SUBAREA_SYNC_V1_KEY = 'scn_box_no_subarea_sync_v1';
+
+export function ensureBoxNoSyncWithSubAreaOnce(): boolean {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CLIENTS);
+    if (localStorage.getItem(BOX_NO_SUBAREA_SYNC_V1_KEY) === '1') return false;
+    let changedAny = false;
+    const now = Date.now();
+    (['wifi', 'dish'] as BusinessLine[]).forEach((line) => {
+      const list = getClients(line);
+      if (!list.length) return;
+      let lineChanged = false;
+      const updated = list.map((c) => {
+        const nextBox = (c.subArea || '').trim();
+        if ((c.boxNo || '') !== nextBox) {
+          lineChanged = true;
+          return {
+            ...c,
+            boxNo: nextBox,
+            updatedAt: now,
+          };
+        }
+        return c;
+      });
+      if (lineChanged) {
+        saveClients(updated, line);
+        changedAny = true;
+      }
+    });
+    localStorage.setItem(BOX_NO_SUBAREA_SYNC_V1_KEY, '1');
+    return changedAny;
+  } catch (e) {
+    console.error('Box No / Sub-area sync migration error:', e);
+    return false;
+  }
+}
+
+export function ensureRouterPppoeCredentialsOnce(): void {
+  try {
+    if (localStorage.getItem(ROUTER_PPPOE_SYNC_V1_KEY)) return;
+    const raw = localStorage.getItem(WIFI_STORAGE_KEYS.CLIENTS);
+    if (raw) {
+      const list: Client[] = JSON.parse(raw);
+      let changed = false;
+      const updated = list.map((c) => {
+        const pppoe = (c.pppoeUsername || '').trim();
+        if (!pppoe) return c;
+        const r = c.router || {
+          ip: '192.168.0.1',
+          username: pppoe,
+          password: pppoe,
+          wifiSsid: '',
+          model: 'General Router',
+        };
+        const curUser = (r.username || '').trim();
+        const curPass = (r.password || '').trim();
+        const nextUser = !curUser || curUser === 'admin' ? pppoe : curUser;
+        const nextPass = !curPass || curPass === 'admin@scn2026' || curPass === 'admin' ? pppoe : curPass;
+        if (nextUser !== r.username || nextPass !== r.password) {
+          changed = true;
+          return {
+            ...c,
+            router: {
+              ...r,
+              username: nextUser,
+              password: nextPass,
+            },
+          };
+        }
+        return c;
+      });
+      if (changed) {
+        localStorage.setItem(WIFI_STORAGE_KEYS.CLIENTS, JSON.stringify(updated));
+      }
+    }
+    localStorage.setItem(ROUTER_PPPOE_SYNC_V1_KEY, '1');
+  } catch (e) {
+    console.error('Router PPPoE credential migration error:', e);
+  }
+}
+
+export function ensureCleanSlateOnce(): void {
+  try {
+    if (!localStorage.getItem(CLEAN_SLATE_KEY)) {
+      if (localStorage.getItem(WIFI_STORAGE_KEYS.CLIENTS) === null) localStorage.setItem(WIFI_STORAGE_KEYS.CLIENTS, '[]');
+      if (localStorage.getItem(WIFI_STORAGE_KEYS.COLLECTIONS) === null) localStorage.setItem(WIFI_STORAGE_KEYS.COLLECTIONS, '[]');
+      if (localStorage.getItem(WIFI_STORAGE_KEYS.EDIT_REQUESTS) === null) localStorage.setItem(WIFI_STORAGE_KEYS.EDIT_REQUESTS, '[]');
+      if (localStorage.getItem(DISH_STORAGE_KEYS.CLIENTS) === null) localStorage.setItem(DISH_STORAGE_KEYS.CLIENTS, '[]');
+      if (localStorage.getItem(DISH_STORAGE_KEYS.COLLECTIONS) === null) localStorage.setItem(DISH_STORAGE_KEYS.COLLECTIONS, '[]');
+      if (localStorage.getItem(DISH_STORAGE_KEYS.EDIT_REQUESTS) === null) localStorage.setItem(DISH_STORAGE_KEYS.EDIT_REQUESTS, '[]');
+      if (localStorage.getItem(SHARED_STORAGE_KEYS.COMPLAINTS) === null) localStorage.setItem(SHARED_STORAGE_KEYS.COMPLAINTS, '[]');
+      localStorage.setItem(CLEAN_SLATE_KEY, '1');
+    }
+    ensureRouterPppoeCredentialsOnce();
+    ensureBoxNoSyncWithSubAreaOnce();
+  } catch (e) {
+    console.error('Clean slate migration error:', e);
+  }
+}
+
+function getKeys(business: BusinessLine) {
+  return business === 'dish' ? DISH_STORAGE_KEYS : WIFI_STORAGE_KEYS;
+}
+
+// ============== CLIENTS ==============
+export function getClients(business: BusinessLine = 'wifi'): Client[] {
+  const keys = getKeys(business);
+  const defaults = business === 'dish' ? INITIAL_DISH_CLIENTS : INITIAL_CLIENTS;
+  try {
+    const raw = localStorage.getItem(keys.CLIENTS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.CLIENTS, JSON.stringify(INITIAL_CLIENTS));
-      return INITIAL_CLIENTS;
+      localStorage.setItem(keys.CLIENTS, JSON.stringify(defaults));
+      return defaults;
     }
     return JSON.parse(raw);
   } catch (e) {
     console.error('Failed to parse clients from storage', e);
-    return INITIAL_CLIENTS;
+    return defaults;
   }
 }
 
-export function saveClients(clients: Client[]): void {
-  localStorage.setItem(STORAGE_KEYS.CLIENTS, JSON.stringify(clients));
+export function saveClients(clients: Client[], business: BusinessLine = 'wifi'): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.CLIENTS, JSON.stringify(clients));
+  if (!suppressMutationTracking && clients.length > 0) {
+    clearDeletedClientIds(clients.map((c) => c.id));
+  }
+  markLocalMutation();
 }
 
-export function getCollections(): CollectionRecord[] {
+export function generateNextClientId(
+  clientList: Client[],
+  business: BusinessLine = 'wifi'
+): string {
+  const prefix = business === 'dish' ? 'DISH' : 'SCN';
+  const existingIds = new Set(clientList.map((c) => String(c.id || '').trim().toUpperCase()));
+  let maxNum = 0;
+  const regex = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  clientList.forEach((c) => {
+    const m = String(c.id || '').trim().match(regex);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  });
+  let candidateNum = Math.max(maxNum + 1, clientList.length + 1);
+  let candidateId = `${prefix}-${String(candidateNum).padStart(4, '0')}`;
+  while (existingIds.has(candidateId.toUpperCase())) {
+    candidateNum++;
+    candidateId = `${prefix}-${String(candidateNum).padStart(4, '0')}`;
+  }
+  return candidateId;
+}
+
+export function deleteClientById(clientId: string, business: BusinessLine = 'wifi'): Client[] {
+  const list = getClients(business);
+  const remaining = list.filter((c) => c.id !== clientId);
+  recordDeletedId('clients', clientId);
+  const resequenced = resequenceClientsByArea(remaining, getAreas(business));
+  saveClients(resequenced, business);
+  return resequenced;
+}
+
+export function clearAllClients(business: BusinessLine = 'wifi'): void {
+  saveClients([], business);
+}
+
+// ============== COLLECTIONS ==============
+export function getCollections(business: BusinessLine = 'wifi'): CollectionRecord[] {
+  const keys = getKeys(business);
+  const defaults = business === 'dish' ? INITIAL_DISH_COLLECTIONS : INITIAL_COLLECTIONS;
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.COLLECTIONS);
+    const raw = localStorage.getItem(keys.COLLECTIONS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.COLLECTIONS, JSON.stringify(INITIAL_COLLECTIONS));
-      return INITIAL_COLLECTIONS;
+      localStorage.setItem(keys.COLLECTIONS, JSON.stringify(defaults));
+      return defaults;
     }
     return JSON.parse(raw);
   } catch (e) {
     console.error('Failed to parse collections from storage', e);
-    return INITIAL_COLLECTIONS;
+    return defaults;
   }
 }
 
-export function saveCollections(collections: CollectionRecord[]): void {
-  localStorage.setItem(STORAGE_KEYS.COLLECTIONS, JSON.stringify(collections));
+export function saveCollections(collections: CollectionRecord[], business: BusinessLine = 'wifi'): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.COLLECTIONS, JSON.stringify(collections));
+  markLocalMutation();
 }
 
-export function getEditRequests(): EditRequest[] {
+// ============== EDIT REQUESTS ==============
+export function getEditRequests(business: BusinessLine = 'wifi'): EditRequest[] {
+  const keys = getKeys(business);
+  const defaults = business === 'dish' ? INITIAL_DISH_EDIT_REQUESTS : INITIAL_EDIT_REQUESTS;
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.EDIT_REQUESTS);
+    const raw = localStorage.getItem(keys.EDIT_REQUESTS);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.EDIT_REQUESTS, JSON.stringify(INITIAL_EDIT_REQUESTS));
-      return INITIAL_EDIT_REQUESTS;
+      localStorage.setItem(keys.EDIT_REQUESTS, JSON.stringify(defaults));
+      return defaults;
     }
     return JSON.parse(raw);
   } catch (e) {
     console.error('Failed to parse edit requests from storage', e);
-    return INITIAL_EDIT_REQUESTS;
+    return defaults;
   }
 }
 
-export function saveEditRequests(requests: EditRequest[]): void {
-  localStorage.setItem(STORAGE_KEYS.EDIT_REQUESTS, JSON.stringify(requests));
+export function saveEditRequests(requests: EditRequest[], business: BusinessLine = 'wifi'): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.EDIT_REQUESTS, JSON.stringify(requests));
+  markLocalMutation();
 }
 
-export function getCurrentMonth(): string {
-  return localStorage.getItem(STORAGE_KEYS.CURRENT_MONTH) || 'নভেম্বর ২০২৬';
+// ============== CURRENT MONTH ==============
+export function getCurrentMonth(business: BusinessLine = 'wifi'): string {
+  const expectedMonth = getExpectedBillingMonthBn(business);
+  const stored = localStorage.getItem(getKeys(business).CURRENT_MONTH);
+  if (stored && stored.trim()) {
+    const cmp = compareMonths(stored, expectedMonth);
+    if (cmp !== null && cmp > 0) {
+      // Never allow an unstarted future billing month to stay selected
+      localStorage.setItem(getKeys(business).CURRENT_MONTH, expectedMonth);
+      return expectedMonth;
+    }
+    return stored;
+  }
+  return expectedMonth;
 }
 
-export function setCurrentMonth(month: string): void {
-  localStorage.setItem(STORAGE_KEYS.CURRENT_MONTH, month);
+export function setCurrentMonth(month: string, business: BusinessLine = 'wifi'): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.CURRENT_MONTH, month);
+  markLocalMutation();
 }
 
-// Check if a client has already been collected this month by anyone
-export function getClientMonthlyCollection(clientId: string, month: string): CollectionRecord | undefined {
-  const collections = getCollections();
-  return collections.find(c => c.clientId === clientId && c.month === month && c.status !== 'edit_requested');
+export function getClientDiscountAmount(client: Client): number {
+  const raw = Math.max(0, Number(client.monthlyDiscount || 0));
+  const fee = Math.max(0, Number(client.monthlyFee || 0));
+  return Math.min(raw, fee);
 }
 
-// Record a new collection
-export function recordCollection(data: {
-  clientId: string;
-  collectorId: 'C1' | 'C2';
-  collectorName: string;
-  amount: number;
-  month: string;
-  method: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
-  transactionId?: string;
-  notes?: string;
-}): { success: boolean; message: string; receipt?: CollectionRecord } {
-  const clients = getClients();
-  const clientIndex = clients.findIndex(c => c.id === data.clientId);
+export function getEffectiveMonthlyBill(client: Client): number {
+  if (client.status !== 'active') return 0;
+  return Math.max(0, Number(client.monthlyFee || 0) - getClientDiscountAmount(client));
+}
+
+export function isClientCoveredByPaidUntil(client: Client, month: string): boolean {
+  if (!client.paidUntilMonth) return false;
+  const cmp = compareMonths(month, client.paidUntilMonth);
+  return cmp !== null && cmp <= 0;
+}
+
+export function getEffectiveMonthlyBillForMonth(client: Client, month: string): number {
+  const coveredByUntil = isClientCoveredByPaidUntil(client, month);
+  let base =
+    coveredByUntil && (client.paidThisMonth || 0) === 0
+      ? 0
+      : getEffectiveMonthlyBill(client);
+  if (client.billingExemptMonth === month) {
+    const exemptAmt =
+      typeof client.billingExemptAmount === 'number'
+        ? Math.max(0, client.billingExemptAmount)
+        : base;
+    base = Math.max(0, base - exemptAmt);
+  }
+  return base;
+}
+
+export function getClientTotalDue(client: Client, month?: string): number {
+  const activeMonth = month || getCurrentMonth(client.businessLine || 'wifi');
+  const effectiveMonthly = getEffectiveMonthlyBillForMonth(client, activeMonth);
+  const totalOwed = (client.previousDue || 0) + effectiveMonthly;
+  const totalCredits = (client.paidThisMonth || 0) + Math.max(0, client.advanceBalance || 0);
+  return Math.max(0, totalOwed - totalCredits);
+}
+
+export function getClientAdvanceBalance(client: Client, month?: string): number {
+  const activeMonth = month || getCurrentMonth(client.businessLine || 'wifi');
+  const priorAdv = Math.max(0, client.advanceBalance || 0);
+  const paidUntilComp = client.paidUntilMonth
+    ? compareMonths(client.paidUntilMonth, activeMonth)
+    : null;
+  if (paidUntilComp !== null && paidUntilComp > 0) {
+    return priorAdv;
+  }
+  const effectiveMonthly = getEffectiveMonthlyBillForMonth(client, activeMonth);
+  const totalOwed = (client.previousDue || 0) + effectiveMonthly;
+  const totalCredits = (client.paidThisMonth || 0) + priorAdv;
+  return Math.max(0, totalCredits - totalOwed);
+}
+
+export function getClientDueMonthsCount(client: Client, month?: string): number {
+  const totalDue = getClientTotalDue(client, month);
+  if (totalDue <= 0) return 0;
+  const discount = getClientDiscountAmount(client);
+  const rawRate = Math.max(0, Number(client.monthlyFee || 0) - discount);
+  const monthlyRate = rawRate > 0 ? rawRate : client.businessLine === 'dish' ? 200 : 500;
+  if (totalDue >= monthlyRate * 2) {
+    return Math.max(2, Math.floor(totalDue / monthlyRate));
+  }
+  return 1;
+}
+
+export function isClientTwoOrMoreMonthsDue(client: Client, month?: string): boolean {
+  return getClientDueMonthsCount(client, month) >= 2;
+}
+
+export function clearClientDuesForMonth(clientList: Client[], month: string): Client[] {
+  return clientList.map((client) => {
+    const coveredByUntil = isClientCoveredByPaidUntil(client, month);
+    const baseEffective =
+      coveredByUntil && (client.paidThisMonth || 0) === 0
+        ? 0
+        : getEffectiveMonthlyBill(client);
+    const unpaidCurrent = Math.max(
+      0,
+      baseEffective - (client.paidThisMonth || 0) - Math.max(0, client.advanceBalance || 0)
+    );
+    return {
+      ...client,
+      previousDue: 0,
+      ...(unpaidCurrent > 0
+        ? {
+            billingExemptMonth: month,
+            billingExemptAmount: unpaidCurrent,
+          }
+        : {
+            billingExemptMonth: client.billingExemptMonth === month ? undefined : client.billingExemptMonth,
+            billingExemptAmount: client.billingExemptMonth === month ? undefined : client.billingExemptAmount,
+          }),
+    };
+  });
+}
+
+export function clearAllDuesForBusinessLine(business: BusinessLine = 'wifi'): Client[] {
+  const month = getCurrentMonth(business);
+  const updated = clearClientDuesForMonth(getClients(business), month);
+  saveClients(updated, business);
+  return updated;
+}
+
+export function ensureInitialDuesClearedOnce(): boolean {
+  try {
+    if (localStorage.getItem(INITIAL_DUES_CLEARED_V1_KEY) === '1') return false;
+    const hasExistingCollections =
+      getCollections('wifi').length > 0 || getCollections('dish').length > 0;
+    if (hasExistingCollections) {
+      localStorage.setItem(INITIAL_DUES_CLEARED_V1_KEY, '1');
+      return false;
+    }
+    (['wifi', 'dish'] as BusinessLine[]).forEach((line) => {
+      const existing = getClients(line);
+      if (existing.length > 0) {
+        const month = getCurrentMonth(line);
+        saveClients(clearClientDuesForMonth(existing, month), line);
+      }
+    });
+    localStorage.setItem(INITIAL_DUES_CLEARED_V1_KEY, '1');
+    return true;
+  } catch (e) {
+    console.error('Initial due clear migration error:', e);
+    return false;
+  }
+}
+
+export function updateClientDiscount(
+  clientId: string,
+  discount: number,
+  discountNote?: string,
+  business: BusinessLine = 'wifi'
+): { clients: Client[]; updatedClient?: Client } {
+  const list = getClients(business);
+  let updatedClient: Client | undefined;
+  const updatedList = list.map((c) => {
+    if (c.id !== clientId) return c;
+    const clampedDiscount = Math.max(0, Math.min(Math.round(discount || 0), c.monthlyFee || 0));
+    const next: Client = {
+      ...c,
+      monthlyDiscount: clampedDiscount,
+      discountNote: clampedDiscount > 0 ? discountNote?.trim() || undefined : undefined,
+      currentMonthBill:
+        c.status === 'active' ? Math.max(0, (c.monthlyFee || 0) - clampedDiscount) : 0,
+      updatedAt: Date.now(),
+    };
+    updatedClient = next;
+    return next;
+  });
+  saveClients(updatedList, business);
+  return { clients: updatedList, updatedClient };
+}
+
+// Check if a client has already been collected this month by anyone (within that business line)
+export function getClientMonthlyCollection(
+  clientId: string,
+  month: string,
+  business: BusinessLine = 'wifi'
+): CollectionRecord | undefined {
+  const collections = getCollections(business);
+  return collections.find((c) => c.clientId === clientId && c.month === month && c.status !== 'edit_requested');
+}
+
+export function isClientCoveredByAdvance(client: Client, month: string): boolean {
+  if ((client.previousDue || 0) > 0) return false;
+  if (isClientCoveredByPaidUntil(client, month)) return true;
+  if (
+    client.billingExemptMonth === month &&
+    getEffectiveMonthlyBillForMonth(client, month) <= (client.paidThisMonth || 0)
+  ) {
+    return true;
+  }
+  const priorAdv = Math.max(0, client.advanceBalance || 0);
+  if (priorAdv <= 0) return false;
+  const totalOwed = getEffectiveMonthlyBillForMonth(client, month);
+  return (client.paidThisMonth || 0) === 0 && totalOwed > 0 && priorAdv >= totalOwed;
+}
+
+// Record a new collection for a specific business line
+export function recordCollection(
+  data: {
+    clientId: string;
+    collectorId: string;
+    collectorName: string;
+    amount: number;
+    month: string;
+    method: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
+    transactionId?: string;
+    paidUntilMonth?: string;
+    settleRemainingDue?: boolean;
+    notes?: string;
+  },
+  business: BusinessLine = 'wifi'
+): { success: boolean; message: string; receipt?: CollectionRecord } {
+  const clients = getClients(business);
+  const clientIndex = clients.findIndex((c) => c.id === data.clientId);
   if (clientIndex === -1) {
     return { success: false, message: 'গ্রাহক খুঁজে পাওয়া যায়নি!' };
   }
 
-  const client = clients[clientIndex];
+  const client = { ...clients[clientIndex] };
 
-  // Check double collection
-  const existing = getClientMonthlyCollection(client.id, data.month);
+  const existing = getClientMonthlyCollection(client.id, data.month, business);
   if (existing) {
     return {
       success: false,
@@ -480,16 +702,68 @@ export function recordCollection(data: {
     };
   }
 
-  const totalCurrentDue = (client.previousDue || 0) + (client.currentMonthBill || 0) - (client.paidThisMonth || 0);
-  const remainingDue = Math.max(0, totalCurrentDue - data.amount);
+  if (isClientCoveredByAdvance(client, data.month)) {
+    const coverMsg = client.paidUntilMonth
+      ? `এই গ্রাহকের বিল ইতিমধ্যে ${client.paidUntilMonth} পর্যন্ত অগ্রিম পরিশোধিত আছে!`
+      : `এই গ্রাহকের অগ্রিম জমার টাকা (৳${client.advanceBalance || 0}) থেকে এই মাসের বিল ইতিমধ্যে সমন্বিত হয়েছে!`;
+    return {
+      success: false,
+      message: coverMsg,
+    };
+  }
 
-  // Generate unique Receipt ID
+  const effectiveMonthlyBill = getEffectiveMonthlyBillForMonth(client, data.month);
+  const discountApplied = client.status === 'active' ? getClientDiscountAmount(client) : 0;
+  const feeBeforeDiscount = client.status === 'active' ? client.monthlyFee || 0 : 0;
+  const priorAdvance = Math.max(0, client.advanceBalance || 0);
+  const owedBeforeAdvance = (client.previousDue || 0) + effectiveMonthlyBill;
+  const unpaidBeforeAdvance = Math.max(0, owedBeforeAdvance - (client.paidThisMonth || 0));
+  const advanceUsed = Math.min(priorAdvance, unpaidBeforeAdvance);
+  const totalCurrentDue = Math.max(0, unpaidBeforeAdvance - priorAdvance);
+
+  const prevDueOwed = client.previousDue || 0;
+  const availableAfterPrevDue = data.amount + priorAdvance - prevDueOwed;
+  const shouldApplyDishBundle =
+    business === 'dish' && !data.paidUntilMonth?.trim() && availableAfterPrevDue >= 500;
+  const dishBundleCount = shouldApplyDishBundle ? Math.floor(availableAfterPrevDue / 500) : 0;
+  const autoDishPaidUntil = shouldApplyDishBundle
+    ? getNextMonthName(data.month, dishBundleCount * 3 - 1)
+    : undefined;
+  const dishBundleRemainder = shouldApplyDishBundle
+    ? Math.max(0, availableAfterPrevDue - dishBundleCount * 500)
+    : 0;
+
+  const paidUntilMonth = data.paidUntilMonth?.trim() || autoDishPaidUntil || undefined;
+  const paidUntilComparison = paidUntilMonth ? compareMonths(paidUntilMonth, data.month) : null;
+  const isFuturePaidUntil = paidUntilComparison !== null && paidUntilComparison > 0;
+  const isSettledFull = Boolean(data.settleRemainingDue) || isFuturePaidUntil || shouldApplyDishBundle;
+
+  const remainingDue = isSettledFull ? 0 : Math.max(0, totalCurrentDue - data.amount);
+  const newAdvanceBalance = shouldApplyDishBundle
+    ? dishBundleRemainder
+    : isFuturePaidUntil
+    ? Math.max(0, priorAdvance - advanceUsed)
+    : Math.max(0, data.amount - totalCurrentDue) + Math.max(0, priorAdvance - advanceUsed);
+
+  const bundleNote = shouldApplyDishBundle
+    ? `${dishBundleCount * 3} মাস প্যাকেজ (৳${dishBundleCount * 500} অফার)`
+    : '';
+  const resolvedNotes = shouldApplyDishBundle
+    ? data.notes?.trim()
+      ? data.notes.includes('প্যাকেজ')
+        ? data.notes.trim()
+        : `${data.notes.trim()} • ${bundleNote}`
+      : bundleNote
+    : data.notes;
+
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  const receiptId = `RCP-${dateStr}-${randomSuffix}`;
+  const prefix = business === 'dish' ? 'DRCP' : 'RCP';
+  const receiptId = `${prefix}-${dateStr}-${randomSuffix}`;
 
   const newRecord: CollectionRecord = {
     id: receiptId,
+    businessLine: business,
     clientId: client.id,
     clientName: client.clientName,
     pppoeUsername: client.pppoeUsername,
@@ -500,62 +774,1715 @@ export function recordCollection(data: {
     date: new Date().toISOString(),
     method: data.method,
     transactionId: data.transactionId,
+    monthlyFeeAtPayment: feeBeforeDiscount,
+    discountAtPayment: discountApplied,
+    previousDueBeforePayment: client.previousDue || 0,
     previousDueAtPayment: totalCurrentDue,
+    advanceUsedAtPayment: advanceUsed > 0 ? advanceUsed : undefined,
     newDueRemaining: remainingDue,
+    newAdvanceBalance: newAdvanceBalance > 0 ? newAdvanceBalance : undefined,
     status: 'completed',
-    notes: data.notes,
+    paidUntilMonth,
+    settledWithDiscount: (isSettledFull && totalCurrentDue > data.amount) || shouldApplyDishBundle,
+    notes: resolvedNotes,
   };
 
-  // Update client record
+  if (isSettledFull) {
+    client.previousDue = 0;
+  }
+  if (shouldApplyDishBundle) {
+    client.advanceBalance = dishBundleRemainder;
+  }
+  client.currentMonthBill = effectiveMonthlyBill;
   client.paidThisMonth = (client.paidThisMonth || 0) + data.amount;
   client.lastPaymentDate = new Date().toISOString().slice(0, 10);
   client.lastPaymentCollector = data.collectorName;
+  if (paidUntilMonth && (isFuturePaidUntil || remainingDue === 0)) {
+    client.paidUntilMonth = paidUntilMonth;
+  }
+  client.updatedAt = Date.now();
 
   clients[clientIndex] = client;
-  saveClients(clients);
+  saveClients(clients, business);
 
-  const collections = getCollections();
+  const collections = getCollections(business);
   collections.unshift(newRecord);
-  saveCollections(collections);
+  saveCollections(collections, business);
 
   return { success: true, message: 'বিল সফলভাবে জমা হয়েছে!', receipt: newRecord };
 }
 
-// Next Month Auto-Due Rollover Logic
-// If status is "active" (On) and client didn't pay in full, previousDue += unpaid amount
-export function advanceToNextMonth(newMonthName: string): { updatedCount: number } {
-  const clients = getClients();
+export function updateCollectionRecord(
+  data: {
+    receiptId: string;
+    newAmount: number;
+    method?: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
+    transactionId?: string;
+    paidUntilMonth?: string;
+    settleRemainingDue?: boolean;
+    notes?: string;
+  },
+  business: BusinessLine = 'wifi'
+): { success: boolean; message: string; receipt?: CollectionRecord } {
+  const collections = getCollections(business);
+  const colIndex = collections.findIndex((c) => c.id === data.receiptId);
+  if (colIndex === -1) {
+    return { success: false, message: 'রশিদ খুঁজে পাওয়া যায়নি!' };
+  }
+
+  const oldRecord = collections[colIndex];
+  const newAmount = Number(data.newAmount);
+  if (isNaN(newAmount) || newAmount <= 0) {
+    return { success: false, message: 'সঠিক টাকার পরিমাণ দিন (ন্যূনতম ১ টাকা)।' };
+  }
+
+  const clients = getClients(business);
+  const clientIndex = clients.findIndex((c) => c.id === oldRecord.clientId);
+  const diff = newAmount - oldRecord.amount;
+
+  const prevDueAtOld = oldRecord.previousDueBeforePayment ?? 0;
+  const availableDishEdit = newAmount - prevDueAtOld;
+  const shouldAutoDishBundleEdit =
+    business === 'dish' &&
+    data.paidUntilMonth === undefined &&
+    !oldRecord.paidUntilMonth &&
+    availableDishEdit >= 500;
+  const editBundleCount = shouldAutoDishBundleEdit ? Math.floor(availableDishEdit / 500) : 0;
+
+  const paidUntilMonth =
+    data.paidUntilMonth !== undefined
+      ? data.paidUntilMonth.trim() || undefined
+      : shouldAutoDishBundleEdit
+      ? getNextMonthName(oldRecord.month, editBundleCount * 3 - 1)
+      : oldRecord.paidUntilMonth;
+  const paidUntilComparison = paidUntilMonth ? compareMonths(paidUntilMonth, oldRecord.month) : null;
+  const isFuturePaidUntil = paidUntilComparison !== null && paidUntilComparison > 0;
+  const isSettledFull = Boolean(data.settleRemainingDue) || isFuturePaidUntil || shouldAutoDishBundleEdit;
+
+  const totalDueAtPayment = oldRecord.previousDueAtPayment ?? oldRecord.amount;
+  const newDueRemaining = isSettledFull ? 0 : Math.max(0, totalDueAtPayment - newAmount);
+  const newAdvanceBalance = shouldAutoDishBundleEdit
+    ? Math.max(0, availableDishEdit - editBundleCount * 500)
+    : isFuturePaidUntil
+    ? 0
+    : Math.max(0, newAmount - totalDueAtPayment);
+
+  const updatedRecord: CollectionRecord = {
+    ...oldRecord,
+    amount: newAmount,
+    method: data.method || oldRecord.method,
+    transactionId:
+      data.transactionId !== undefined
+        ? data.transactionId.trim() || undefined
+        : oldRecord.transactionId,
+    paidUntilMonth,
+    settledWithDiscount: (isSettledFull && totalDueAtPayment > newAmount) || shouldAutoDishBundleEdit,
+    notes: data.notes !== undefined ? data.notes.trim() || undefined : oldRecord.notes,
+    newDueRemaining,
+    newAdvanceBalance: newAdvanceBalance > 0 ? newAdvanceBalance : undefined,
+    status: 'edited',
+  };
+
+  collections[colIndex] = updatedRecord;
+  saveCollections(collections, business);
+
+  if (clientIndex !== -1) {
+    const client = { ...clients[clientIndex] };
+    client.paidThisMonth = Math.max(0, (client.paidThisMonth || 0) + diff);
+    if (isSettledFull) {
+      client.previousDue = 0;
+    } else if (
+      oldRecord.settledWithDiscount &&
+      oldRecord.previousDueBeforePayment !== undefined &&
+      client.previousDue === 0
+    ) {
+      client.previousDue = oldRecord.previousDueBeforePayment;
+    }
+    if (data.paidUntilMonth !== undefined) {
+      client.paidUntilMonth = paidUntilMonth;
+    }
+    client.updatedAt = Date.now();
+    clients[clientIndex] = client;
+    saveClients(clients, business);
+  }
+
+  return {
+    success: true,
+    message: `রশিদ #${updatedRecord.id} সফলভাবে সংশোধন করা হয়েছে (নতুন পরিমাণ: ৳${newAmount})।`,
+    receipt: updatedRecord,
+  };
+}
+
+export function deleteCollectionRecord(
+  receiptId: string,
+  business: BusinessLine = 'wifi'
+): { success: boolean; message: string; deletedRecord?: CollectionRecord } {
+  const collections = getCollections(business);
+  const target = collections.find((c) => c.id === receiptId);
+  if (!target) {
+    return { success: false, message: 'ডিলিট করার মতো রশিদ খুঁজে পাওয়া যায়নি।' };
+  }
+
+  const remainingCollections = collections.filter((c) => c.id !== receiptId);
+  recordDeletedId('collections', receiptId);
+  saveCollections(remainingCollections, business);
+
+  const editRequests = getEditRequests(business).filter((r) => r.receiptId !== receiptId);
+  saveEditRequests(editRequests, business);
+
+  const clients = getClients(business);
+  const clientIndex = clients.findIndex((c) => c.id === target.clientId);
+  if (clientIndex !== -1) {
+    const client = { ...clients[clientIndex] };
+    const effectiveBill = getEffectiveMonthlyBill(client);
+    client.paidThisMonth = Math.max(0, (client.paidThisMonth || 0) - target.amount);
+
+    if (target.previousDueBeforePayment !== undefined && target.settledWithDiscount && client.previousDue === 0) {
+      client.previousDue = target.previousDueBeforePayment;
+    } else if (
+      target.settledWithDiscount &&
+      client.previousDue === 0 &&
+      target.previousDueAtPayment > effectiveBill
+    ) {
+      client.previousDue = Math.max(0, target.previousDueAtPayment - effectiveBill);
+    }
+
+    if (target.paidUntilMonth && client.paidUntilMonth === target.paidUntilMonth) {
+      client.paidUntilMonth = undefined;
+    }
+
+    const latestRemainingForClient = remainingCollections.find(
+      (c) => c.clientId === client.id && c.month === target.month
+    );
+    if (latestRemainingForClient) {
+      client.lastPaymentDate = latestRemainingForClient.date.slice(0, 10);
+      client.lastPaymentCollector = latestRemainingForClient.collectorName;
+    } else {
+      client.lastPaymentDate = undefined;
+      client.lastPaymentCollector = undefined;
+    }
+
+    client.updatedAt = Date.now();
+    clients[clientIndex] = client;
+    saveClients(clients, business);
+  }
+
+  return {
+    success: true,
+    message: `${target.clientName}-এর ভুল এন্ট্রি (${target.id}, ৳${target.amount}) ডিলিট করা হয়েছে। এখন পুনরায় এন্ট্রি নেওয়া যাবে।`,
+    deletedRecord: target,
+  };
+}
+
+// Next Month Auto-Due + Auto-Advance Rollover Logic per business line
+export function advanceToNextMonth(
+  newMonthName: string,
+  business: BusinessLine = 'wifi'
+): { updatedCount: number } {
+  const prevMonthName = getCurrentMonth(business);
+  const clients = getClients(business);
+  const collections = getCollections(business);
+  const expenses = getExpenses(business);
+
+  // Save complete historical snapshot of prevMonthName before resetting paidThisMonth
+  upsertMonthlySnapshot(
+    buildMonthlySnapshot(prevMonthName, business, clients, collections, expenses),
+    business
+  );
+
   let updatedCount = 0;
 
-  const updatedClients = clients.map(client => {
-    // calculate unpaid balance from current month
-    const unpaidThisMonth = Math.max(0, (client.currentMonthBill || 0) - (client.paidThisMonth || 0));
-    const newPreviousDue = (client.previousDue || 0) + unpaidThisMonth;
+  const updatedClients = clients.map((client) => {
+    const effectiveCurrentBill = getEffectiveMonthlyBillForMonth(client, prevMonthName);
+    const priorAdvance = Math.max(0, client.advanceBalance || 0);
+    const paidFuturePeriodThisMonth =
+      Boolean(client.paidUntilMonth) &&
+      (compareMonths(client.paidUntilMonth, prevMonthName) ?? 0) > 0 &&
+      (client.paidThisMonth || 0) > 0;
 
-    // If client status is active (On), add new month bill
-    // If client status is inactive (Off), currentMonthBill is 0
-    const newCurrentBill = client.status === 'active' ? client.monthlyFee : 0;
+    const advComp = client.paidUntilMonth ? compareMonths(newMonthName, client.paidUntilMonth) : null;
+    const stillCoveredByUntil = advComp !== null && advComp <= 0;
 
     updatedCount++;
+    if (stillCoveredByUntil) {
+      return {
+        ...client,
+        previousDue: 0,
+        currentMonthBill: 0,
+        paidThisMonth: 0,
+        advanceBalance: priorAdvance,
+        billingExemptMonth: undefined,
+        billingExemptAmount: undefined,
+        lastPaymentDate: undefined,
+        lastPaymentCollector: undefined,
+        paidUntilMonth: client.paidUntilMonth,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const owedBeforeRollover = (client.previousDue || 0) + effectiveCurrentBill;
+    const availableCredits =
+      (paidFuturePeriodThisMonth ? effectiveCurrentBill : client.paidThisMonth || 0) + priorAdvance;
+    const netBalance = availableCredits - owedBeforeRollover;
+
+    const unpaidCarryOver = netBalance < 0 ? Math.abs(netBalance) : 0;
+    const nextAdvanceBalance = netBalance > 0 ? netBalance : 0;
+    const newCurrentBill = getEffectiveMonthlyBill(client);
+
     return {
       ...client,
-      previousDue: newPreviousDue,
+      previousDue: unpaidCarryOver,
       currentMonthBill: newCurrentBill,
       paidThisMonth: 0,
+      advanceBalance: nextAdvanceBalance,
+      billingExemptMonth: undefined,
+      billingExemptAmount: undefined,
       lastPaymentDate: undefined,
       lastPaymentCollector: undefined,
+      paidUntilMonth: advComp !== null && advComp > 0 ? undefined : client.paidUntilMonth,
+      updatedAt: Date.now(),
     };
   });
 
-  saveClients(updatedClients);
-  setCurrentMonth(newMonthName);
+  saveClients(updatedClients, business);
+  setCurrentMonth(newMonthName, business);
   return { updatedCount };
 }
 
-// Reset all demo data to default
-export function resetToDemoData(): void {
-  localStorage.setItem(STORAGE_KEYS.CLIENTS, JSON.stringify(INITIAL_CLIENTS));
-  localStorage.setItem(STORAGE_KEYS.COLLECTIONS, JSON.stringify(INITIAL_COLLECTIONS));
-  localStorage.setItem(STORAGE_KEYS.EDIT_REQUESTS, JSON.stringify(INITIAL_EDIT_REQUESTS));
-  localStorage.setItem(STORAGE_KEYS.CURRENT_MONTH, 'নভেম্বর ২০২৬');
+export function autoRolloverIfNewMonth(
+  business: BusinessLine = 'wifi',
+  now: Date = new Date()
+): { rolledOver: boolean; fromMonth: string; toMonth: string; steps: number; clampedBack?: boolean } {
+  const expectedMonth = getExpectedBillingMonthBn(business, now);
+  const rawStored = localStorage.getItem(getKeys(business).CURRENT_MONTH);
+  const startMonth = rawStored && rawStored.trim() ? rawStored : expectedMonth;
+  let activeMonth = startMonth;
+  let steps = 0;
+
+  const initialCmp = compareMonths(expectedMonth, startMonth);
+  if (initialCmp !== null && initialCmp < 0) {
+    // Active billing month was ahead of schedule -> snap back to expected billing month
+    setCurrentMonth(expectedMonth, business);
+    return {
+      rolledOver: true,
+      fromMonth: startMonth,
+      toMonth: expectedMonth,
+      steps: 1,
+      clampedBack: true,
+    };
+  }
+
+  while (steps < 24) {
+    const cmp = compareMonths(expectedMonth, activeMonth);
+    if (cmp === null || cmp <= 0) break;
+    const nextMonth = getNextMonthName(activeMonth, 1);
+    advanceToNextMonth(nextMonth, business);
+    activeMonth = nextMonth;
+    steps++;
+  }
+
+  return {
+    rolledOver: steps > 0,
+    fromMonth: startMonth,
+    toMonth: activeMonth,
+    steps,
+  };
+}
+
+// ============== COMPLAINTS (SHARED ACROSS ALL PORTALS) ==============
+export function getComplaints(): Complaint[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.COMPLAINTS);
+    if (!raw) {
+      localStorage.setItem(SHARED_STORAGE_KEYS.COMPLAINTS, JSON.stringify(INITIAL_COMPLAINTS));
+      return INITIAL_COMPLAINTS;
+    }
+    return JSON.parse(raw);
+  } catch (e) {
+    console.error('Failed to parse complaints from storage', e);
+    return INITIAL_COMPLAINTS;
+  }
+}
+
+export function saveComplaints(complaints: Complaint[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.COMPLAINTS, JSON.stringify(complaints));
+  markLocalMutation();
+}
+
+export function createComplaint(data: {
+  businessLine: BusinessLine;
+  client: Client;
+  title: string;
+  description: string;
+  priority: 'normal' | 'urgent';
+  submittedByRole: UserRole;
+  submittedByName: string;
+}): Complaint {
+  const now = new Date().toISOString();
+  const id = `CMP-${Math.floor(1000 + Math.random() * 9000)}`;
+  const newComplaint: Complaint = {
+    id,
+    businessLine: data.businessLine,
+    clientId: data.client.id,
+    clientName: data.client.clientName,
+    pppoeUsername: data.client.pppoeUsername,
+    mobile: data.client.mobile,
+    area: data.client.area,
+    address: data.client.address,
+    boxNo: data.client.boxNo,
+    title: data.title.trim(),
+    description: data.description.trim(),
+    priority: data.priority,
+    submittedByRole: data.submittedByRole,
+    submittedByName: data.submittedByName,
+    status: 'pending',
+    createdAt: now,
+    updatedAt: now,
+    comments: [
+      {
+        id: `CMT-${Date.now()}`,
+        authorRole: data.submittedByRole,
+        authorName: data.submittedByName,
+        text: data.description.trim(),
+        createdAt: now,
+        type: 'complaint',
+      },
+    ],
+  };
+
+  const list = [newComplaint, ...getComplaints()];
+  saveComplaints(list);
+  return newComplaint;
+}
+
+export function updateComplaintStatus(
+  complaintId: string,
+  status: ComplaintStatus,
+  actorRole: UserRole,
+  actorName: string,
+  note?: string
+): Complaint[] {
+  const now = new Date().toISOString();
+  const list = getComplaints().map((c) => {
+    if (c.id !== complaintId) return c;
+    const updatedComments = [...(c.comments || [])];
+    if (note && note.trim()) {
+      updatedComments.push({
+        id: `CMT-${Date.now()}`,
+        authorRole: actorRole,
+        authorName: actorName,
+        text: note.trim(),
+        createdAt: now,
+        type: status === 'solved' ? 'resolution' : 'note',
+      });
+    } else if (status === 'solved') {
+      updatedComments.push({
+        id: `CMT-${Date.now()}`,
+        authorRole: actorRole,
+        authorName: actorName,
+        text: 'সমস্যা সমাধান সম্পন্ন (Solved / Completed) করা হয়েছে।',
+        createdAt: now,
+        type: 'resolution',
+      });
+    }
+
+    return {
+      ...c,
+      status,
+      updatedAt: now,
+      solvedAt: status === 'solved' ? now : c.solvedAt,
+      solvedBy: status === 'solved' ? actorName : c.solvedBy,
+      resolutionNote: status === 'solved' && note?.trim() ? note.trim() : c.resolutionNote,
+      comments: updatedComments,
+    };
+  });
+
+  saveComplaints(list);
+  return list;
+}
+
+export function addComplaintNotSolvedComment(
+  complaintId: string,
+  authorName: string,
+  commentText: string
+): Complaint[] {
+  const now = new Date().toISOString();
+  const list = getComplaints().map((c) => {
+    if (c.id !== complaintId) return c;
+    return {
+      ...c,
+      status: 'not_solved' as ComplaintStatus,
+      updatedAt: now,
+      comments: [
+        ...(c.comments || []),
+        {
+          id: `CMT-${Date.now()}`,
+          authorRole: 'client' as UserRole,
+          authorName,
+          text: commentText.trim(),
+          createdAt: now,
+          type: 'not_solved_feedback' as const,
+        },
+      ],
+    };
+  });
+
+  saveComplaints(list);
+  return list;
+}
+
+// ============== PORTAL PASSWORDS ==============
+export function getPortalPasswords(): PortalPasswords {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.PASSWORDS);
+    if (!raw) {
+      localStorage.setItem(SHARED_STORAGE_KEYS.PASSWORDS, JSON.stringify(DEFAULT_PORTAL_PASSWORDS));
+      return DEFAULT_PORTAL_PASSWORDS;
+    }
+    return { ...DEFAULT_PORTAL_PASSWORDS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_PORTAL_PASSWORDS;
+  }
+}
+
+export function savePortalPasswords(passwords: PortalPasswords): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.PASSWORDS, JSON.stringify(passwords));
+  // Keep C1 & C2 collector pins synced
+  const collectors = getCollectors();
+  let changed = false;
+  const updated = collectors.map((col, idx) => {
+    if ((col.id === 'C1' || idx === 0) && passwords.collector_1 && col.pin !== passwords.collector_1) {
+      changed = true;
+      return { ...col, pin: passwords.collector_1 };
+    }
+    if ((col.id === 'C2' || idx === 1) && passwords.collector_2 && col.pin !== passwords.collector_2) {
+      changed = true;
+      return { ...col, pin: passwords.collector_2 };
+    }
+    return col;
+  });
+  if (changed) {
+    localStorage.setItem(SHARED_STORAGE_KEYS.COLLECTORS, JSON.stringify(updated));
+  }
+  markLocalMutation();
+}
+
+// ============== DYNAMIC COLLECTORS ==============
+export function getCollectors(): Collector[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.COLLECTORS);
+    if (!raw) {
+      localStorage.setItem(SHARED_STORAGE_KEYS.COLLECTORS, JSON.stringify(INITIAL_COLLECTORS));
+      return INITIAL_COLLECTORS;
+    }
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+    return INITIAL_COLLECTORS;
+  } catch {
+    return INITIAL_COLLECTORS;
+  }
+}
+
+export function saveCollectors(list: Collector[]): Collector[] {
+  const clean = list.length > 0 ? list : INITIAL_COLLECTORS;
+  localStorage.setItem(SHARED_STORAGE_KEYS.COLLECTORS, JSON.stringify(clean));
+
+  // Sync C1/C2 pins with PortalPasswords
+  const passwords = getPortalPasswords();
+  const c1 = clean.find((c) => c.id === 'C1') || clean[0];
+  const c2 = clean.find((c) => c.id === 'C2') || clean[1];
+  const nextPasswords: PortalPasswords = {
+    ...passwords,
+    collector_1: c1?.pin || passwords.collector_1,
+    collector_2: c2?.pin || passwords.collector_2,
+  };
+  localStorage.setItem(SHARED_STORAGE_KEYS.PASSWORDS, JSON.stringify(nextPasswords));
+  markLocalMutation();
+  return clean;
+}
+
+export function addCollector(data: {
+  name: string;
+  phone: string;
+  pin: string;
+  areaAssigned: string;
+}): Collector[] {
+  const existing = getCollectors();
+  let nextNum = existing.length + 1;
+  let newId = `C${nextNum}`;
+  const usedIds = new Set(existing.map((c) => c.id));
+  while (usedIds.has(newId)) {
+    nextNum++;
+    newId = `C${nextNum}`;
+  }
+  const newCollector: Collector = {
+    id: newId,
+    name: data.name.trim(),
+    phone: data.phone.trim() || '-',
+    pin: data.pin.trim() || '1234',
+    avatar: '',
+    areaAssigned: data.areaAssigned.trim() || 'সকল এলাকা',
+  };
+  return saveCollectors([...existing, newCollector]);
+}
+
+export function updateCollector(updated: Collector): Collector[] {
+  const existing = getCollectors();
+  const list = existing.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
+  return saveCollectors(list);
+}
+
+export function deleteCollector(collectorId: string): Collector[] {
+  const existing = getCollectors();
+  if (existing.length <= 1) return existing;
+  recordDeletedId('collectors', collectorId);
+  return saveCollectors(existing.filter((c) => c.id !== collectorId));
+}
+
+// ============== WHATSAPP CONFIG ==============
+export function getWhatsAppConfig(): WhatsAppConfig {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.WHATSAPP_CONFIG);
+    if (!raw) {
+      localStorage.setItem(SHARED_STORAGE_KEYS.WHATSAPP_CONFIG, JSON.stringify(DEFAULT_WHATSAPP_CONFIG));
+      return DEFAULT_WHATSAPP_CONFIG;
+    }
+    return { ...DEFAULT_WHATSAPP_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_WHATSAPP_CONFIG;
+  }
+}
+
+export function saveWhatsAppConfig(cfg: WhatsAppConfig): WhatsAppConfig {
+  const clean: WhatsAppConfig = {
+    businessNumber: cfg.businessNumber.trim() || '01815528967',
+    autoSendOnPayment: Boolean(cfg.autoSendOnPayment),
+    includeQrNotice: Boolean(cfg.includeQrNotice),
+  };
+  localStorage.setItem(SHARED_STORAGE_KEYS.WHATSAPP_CONFIG, JSON.stringify(clean));
+  markLocalMutation();
+  return clean;
+}
+
+// ============== SAVED CLIENT AREAS ==============
+const DEFAULT_AREAS = [
+  'শিলক বাজার',
+  'দক্ষিণ শিলক',
+  'কলেজ রোড',
+  'পাহাড়তলী',
+  'মধ্যপাড়া',
+  'বাবুনগর',
+];
+
+export function getAreas(business: BusinessLine = 'wifi'): string[] {
+  const keys = getKeys(business);
+  const clientAreas = getClients(business)
+    .map((c) => (c.area || '').trim())
+    .filter(Boolean);
+  const areaDelCat: DeletedCategoryKey = business === 'dish' ? 'dishAreas' : 'wifiAreas';
+  const deletedSet = new Set(
+    (getDeletedIds()[areaDelCat] || []).map((a) => String(a || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const activeClientAreaSet = new Set(clientAreas.map((a) => a.toLowerCase()));
+
+  try {
+    const raw = localStorage.getItem(keys.AREAS);
+    const parsed: unknown = raw !== null ? JSON.parse(raw) : null;
+    const baseList: string[] = Array.isArray(parsed)
+      ? parsed.map((a) => String(a || '').trim()).filter(Boolean)
+      : clientAreas.length > 0
+      ? clientAreas
+      : DEFAULT_AREAS;
+
+    const filteredBase = baseList.filter((a) => {
+      const norm = a.toLowerCase();
+      return activeClientAreaSet.has(norm) || !deletedSet.has(norm);
+    });
+
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    [...filteredBase, ...clientAreas].forEach((a) => {
+      const clean = a.trim();
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        merged.push(clean);
+      }
+    });
+
+    if (raw === null || JSON.stringify(merged) !== raw) {
+      localStorage.setItem(keys.AREAS, JSON.stringify(merged));
+    }
+    return merged;
+  } catch {
+    return Array.from(
+      new Set([...(clientAreas.length > 0 ? clientAreas : DEFAULT_AREAS), ...clientAreas])
+    );
+  }
+}
+
+export function saveAreas(areas: string[], business: BusinessLine = 'wifi'): string[] {
+  const keys = getKeys(business);
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  areas.forEach((a) => {
+    const trimmed = String(a || '').trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed && !seen.has(key)) {
+      seen.add(key);
+      clean.push(trimmed);
+    }
+  });
+  localStorage.setItem(keys.AREAS, JSON.stringify(clean));
+  markLocalMutation();
+  return clean;
+}
+
+export function addArea(areaName: string, business: BusinessLine = 'wifi'): string[] {
+  const trimmed = areaName.trim();
+  if (!trimmed) return getAreas(business);
+  clearDeletedAreaName(trimmed, business);
+  const existing = getAreas(business);
+  if (existing.some((a) => a.toLowerCase() === trimmed.toLowerCase())) {
+    return existing;
+  }
+  return saveAreas([...existing, trimmed], business);
+}
+
+export function deleteArea(areaName: string, business: BusinessLine = 'wifi'): string[] {
+  const trimmed = areaName.trim();
+  const norm = trimmed.toLowerCase();
+  const category: DeletedCategoryKey = business === 'dish' ? 'dishAreas' : 'wifiAreas';
+  recordDeletedId(category, trimmed);
+
+  const existing = getAreas(business);
+  const filtered = existing.filter((a) => a.trim().toLowerCase() !== norm);
+
+  // Also clean up any stored subAreas entry for this deleted area if no active client uses it
+  const hasClientsInArea = getClients(business).some(
+    (c) => (c.area || '').trim().toLowerCase() === norm
+  );
+  if (!hasClientsInArea) {
+    try {
+      const keys = getKeys(business);
+      const rawSub = localStorage.getItem(keys.SUB_AREAS);
+      if (rawSub) {
+        const subMap = JSON.parse(rawSub) as Record<string, string[]>;
+        if (subMap && typeof subMap === 'object') {
+          let changed = false;
+          Object.keys(subMap).forEach((k) => {
+            if (k.trim().toLowerCase() === norm) {
+              delete subMap[k];
+              changed = true;
+            }
+          });
+          if (changed) {
+            localStorage.setItem(keys.SUB_AREAS, JSON.stringify(subMap));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return saveAreas(filtered, business);
+}
+
+// ============== SUB-AREAS / PARA PER AREA ==============
+export function getSubAreasMap(business: BusinessLine = 'wifi'): Record<string, string[]> {
+  const keys = getKeys(business);
+  const map: Record<string, string[]> = {};
+  try {
+    const raw = localStorage.getItem(keys.SUB_AREAS);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string[]>;
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([k, arr]) => {
+          const cleanKey = k.trim();
+          if (cleanKey && Array.isArray(arr)) {
+            map[cleanKey] = Array.from(
+              new Set(arr.map((s) => String(s || '').trim()).filter(Boolean))
+            );
+          }
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Merge any subArea present on existing clients
+  getClients(business).forEach((c) => {
+    const areaName = (c.area || '').trim();
+    const sub = (c.subArea || '').trim();
+    if (!areaName || !sub) return;
+    const matchedKey =
+      Object.keys(map).find((k) => k.toLowerCase() === areaName.toLowerCase()) || areaName;
+    const list = map[matchedKey] || [];
+    if (!list.some((s) => s.toLowerCase() === sub.toLowerCase())) {
+      map[matchedKey] = [...list, sub];
+    }
+  });
+
+  return map;
+}
+
+export function getSubAreasForArea(
+  areaName: string,
+  business: BusinessLine = 'wifi'
+): string[] {
+  const target = (areaName || '').trim();
+  if (!target) return [];
+  const map = getSubAreasMap(business);
+  const matchedKey = Object.keys(map).find((k) => k.toLowerCase() === target.toLowerCase());
+  return matchedKey ? map[matchedKey] : [];
+}
+
+export function addSubAreaForArea(
+  areaName: string,
+  subAreaName: string,
+  business: BusinessLine = 'wifi'
+): string[] {
+  const cleanArea = (areaName || '').trim();
+  const cleanSub = (subAreaName || '').trim();
+  if (!cleanArea || !cleanSub) return getSubAreasForArea(cleanArea, business);
+  const keys = getKeys(business);
+  const map = getSubAreasMap(business);
+  const matchedKey =
+    Object.keys(map).find((k) => k.toLowerCase() === cleanArea.toLowerCase()) || cleanArea;
+  const existing = map[matchedKey] || [];
+  if (existing.some((s) => s.toLowerCase() === cleanSub.toLowerCase())) {
+    return existing;
+  }
+  const nextList = [...existing, cleanSub];
+  map[matchedKey] = nextList;
+  localStorage.setItem(keys.SUB_AREAS, JSON.stringify(map));
+  markLocalMutation();
+  return nextList;
+}
+
+export function deleteSubAreaForArea(
+  areaName: string,
+  subAreaName: string,
+  business: BusinessLine = 'wifi'
+): string[] {
+  const cleanArea = (areaName || '').trim();
+  const cleanSub = (subAreaName || '').trim();
+  const keys = getKeys(business);
+  const map = getSubAreasMap(business);
+  const matchedKey = Object.keys(map).find((k) => k.toLowerCase() === cleanArea.toLowerCase());
+  if (!matchedKey) return [];
+  map[matchedKey] = (map[matchedKey] || []).filter(
+    (s) => s.toLowerCase() !== cleanSub.toLowerCase()
+  );
+  localStorage.setItem(keys.SUB_AREAS, JSON.stringify(map));
+  markLocalMutation();
+  return map[matchedKey];
+}
+
+export function saveSubAreasForArea(
+  areaName: string,
+  orderedSubAreas: string[],
+  business: BusinessLine = 'wifi'
+): Record<string, string[]> {
+  const cleanArea = (areaName || '').trim();
+  const keys = getKeys(business);
+  const map = getSubAreasMap(business);
+  if (!cleanArea) return map;
+  const matchedKey =
+    Object.keys(map).find((k) => k.toLowerCase() === cleanArea.toLowerCase()) || cleanArea;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  orderedSubAreas.forEach((raw) => {
+    const val = String(raw || '').trim();
+    if (val && !seen.has(val.toLowerCase())) {
+      seen.add(val.toLowerCase());
+      cleaned.push(val);
+    }
+  });
+  map[matchedKey] = cleaned;
+  localStorage.setItem(keys.SUB_AREAS, JSON.stringify(map));
+  markLocalMutation();
+  return map;
+}
+
+export function saveSubAreasMap(
+  nextMap: Record<string, string[]>,
+  business: BusinessLine = 'wifi'
+): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.SUB_AREAS, JSON.stringify(nextMap));
+  markLocalMutation();
+}
+
+/**
+ * Group clients cleanly by area (preserving canonical area order) and optionally
+ * insert/move `targetClient` at a chosen position within its area (`__START__`,
+ * `__END__`, or immediately after a specific sibling client ID), then assign
+ * contiguous 1..N global serial numbers.
+ */
+export function resequenceClientsByArea(
+  clientList: Client[],
+  areasOrder: string[],
+  targetClient?: Client,
+  insertAfterClientId?: string,
+  matchId?: string
+): Client[] {
+  const cleanArea = (val?: string) => (val || '').trim() || areasOrder[0] || 'শিলক বাজার';
+  const excludeIds = new Set<string>(
+    [matchId, targetClient?.id].filter((v): v is string => Boolean(v))
+  );
+
+  // Build canonical area order: saved areasOrder first, then any extra areas from clients
+  const canonicalKeys: string[] = [];
+  const keyToDisplay = new Map<string, string>();
+  const registerArea = (raw?: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!keyToDisplay.has(key)) {
+      keyToDisplay.set(key, trimmed);
+      canonicalKeys.push(key);
+    }
+  };
+
+  areasOrder.forEach(registerArea);
+  clientList.forEach((c) => registerArea(cleanArea(c.area)));
+  if (targetClient) {
+    registerArea(cleanArea(targetClient.area));
+  }
+
+  // Bucket existing clients (excluding targetClient) by normalized area key in current serial order
+  const buckets = new Map<string, Client[]>();
+  canonicalKeys.forEach((k) => buckets.set(k, []));
+
+  const remaining = clientList
+    .filter((c) => !excludeIds.has(c.id))
+    .slice()
+    .sort((a, b) => (a.serial ?? 999999) - (b.serial ?? 999999));
+
+  remaining.forEach((c) => {
+    const areaDisplay = cleanArea(c.area);
+    const key = areaDisplay.toLowerCase();
+    if (!buckets.has(key)) {
+      buckets.set(key, []);
+      canonicalKeys.push(key);
+    }
+    buckets.get(key)!.push(c);
+  });
+
+  // Insert targetClient into its area bucket at the requested position
+  if (targetClient) {
+    const areaDisplay = cleanArea(targetClient.area);
+    const key = areaDisplay.toLowerCase();
+    if (!buckets.has(key)) {
+      buckets.set(key, []);
+      canonicalKeys.push(key);
+    }
+    const bucket = buckets.get(key)!;
+    if (insertAfterClientId === '__START__') {
+      bucket.unshift(targetClient);
+    } else if (insertAfterClientId && insertAfterClientId !== '__END__') {
+      const idx = bucket.findIndex((c) => c.id === insertAfterClientId);
+      if (idx >= 0) {
+        bucket.splice(idx + 1, 0, targetClient);
+      } else {
+        bucket.push(targetClient);
+      }
+    } else if (insertAfterClientId === '__END__') {
+      bucket.push(targetClient);
+    } else {
+      // No explicit position passed: insert by targetClient.serial within its area
+      const insertIdx = bucket.findIndex(
+        (c) => (c.serial ?? 999999) > (targetClient.serial ?? 999999)
+      );
+      if (insertIdx >= 0) {
+        bucket.splice(insertIdx, 0, targetClient);
+      } else {
+        bucket.push(targetClient);
+      }
+    }
+  }
+
+  const now = Date.now();
+  const ordered: Client[] = [];
+  let nextSerial = 1;
+
+  canonicalKeys.forEach((key) => {
+    const bucket = buckets.get(key) || [];
+    bucket.forEach((c) => {
+      const assignedSerial = nextSerial++;
+      if (c.serial !== assignedSerial) {
+        ordered.push({ ...c, serial: assignedSerial, updatedAt: now });
+      } else {
+        ordered.push(c);
+      }
+    });
+  });
+
+  return ordered;
+}
+
+export function resequenceAllClientsByArea(business: BusinessLine = 'dish'): Client[] {
+  const existing = getClients(business);
+  const areasOrder = getAreas(business);
+  const reordered = resequenceClientsByArea(existing, areasOrder);
+  saveClients(reordered, business);
+  return reordered;
+}
+
+// Reset demo data
+export function resetToDemoData(business: BusinessLine | 'all' = 'all'): void {
+  if (business === 'wifi' || business === 'all') {
+    localStorage.setItem(WIFI_STORAGE_KEYS.CLIENTS, JSON.stringify(INITIAL_CLIENTS));
+    localStorage.setItem(WIFI_STORAGE_KEYS.COLLECTIONS, JSON.stringify(INITIAL_COLLECTIONS));
+    localStorage.setItem(WIFI_STORAGE_KEYS.EDIT_REQUESTS, JSON.stringify(INITIAL_EDIT_REQUESTS));
+    localStorage.setItem(WIFI_STORAGE_KEYS.CURRENT_MONTH, getExpectedBillingMonthBn('wifi'));
+    localStorage.setItem(WIFI_STORAGE_KEYS.AREAS, JSON.stringify(DEFAULT_AREAS));
+  }
+  if (business === 'dish' || business === 'all') {
+    localStorage.setItem(DISH_STORAGE_KEYS.CLIENTS, JSON.stringify(INITIAL_DISH_CLIENTS));
+    localStorage.setItem(DISH_STORAGE_KEYS.COLLECTIONS, JSON.stringify(INITIAL_DISH_COLLECTIONS));
+    localStorage.setItem(DISH_STORAGE_KEYS.EDIT_REQUESTS, JSON.stringify(INITIAL_DISH_EDIT_REQUESTS));
+    localStorage.setItem(DISH_STORAGE_KEYS.CURRENT_MONTH, getExpectedBillingMonthBn('dish'));
+    localStorage.setItem(DISH_STORAGE_KEYS.AREAS, JSON.stringify(DEFAULT_AREAS));
+  }
+  if (business === 'all') {
+    localStorage.setItem(SHARED_STORAGE_KEYS.COMPLAINTS, JSON.stringify(INITIAL_COMPLAINTS));
+  }
+}
+
+// ============== ROUTER MANAGEMENT HELPERS ==============
+export function getRouterManagementUrl(router?: RouterConfig, fallbackIp?: string): string {
+  const rawHost = (router?.ip || '').trim() || (fallbackIp || '').trim() || '192.168.0.1';
+  const port = (router?.webPort || '').trim();
+  const hasProtocol = /^https?:\/\//i.test(rawHost);
+  const base = hasProtocol ? rawHost : `http://${rawHost}`;
+  if (port && !/:[0-9]+(\/|$)/.test(base.replace(/^https?:\/\//i, ''))) {
+    return `${base.replace(/\/+$/, '')}:${port}`;
+  }
+  return base;
+}
+
+export function syncAllWifiRoutersToPppoe(
+  overwriteCustom: boolean = false
+): { clients: Client[]; updatedCount: number } {
+  const list = getClients('wifi');
+  let updatedCount = 0;
+
+  const nextList = list.map((c) => {
+    const pppoe = (c.pppoeUsername || '').trim();
+    if (!pppoe) return c;
+
+    const r = c.router || {
+      ip: '192.168.0.1',
+      username: pppoe,
+      password: pppoe,
+      wifiSsid: '',
+      model: 'TP-Link Router',
+    };
+
+    const curUser = (r.username || '').trim();
+    const curPass = (r.password || '').trim();
+    const isDefaultUser = !curUser || curUser === 'admin';
+    const isDefaultPass = !curPass || curPass === 'admin@scn2026' || curPass === 'admin';
+
+    const nextUser = overwriteCustom || isDefaultUser ? pppoe : curUser;
+    const nextPass = overwriteCustom || isDefaultPass ? pppoe : curPass;
+
+    if (nextUser !== r.username || nextPass !== r.password) {
+      updatedCount++;
+      return {
+        ...c,
+        router: {
+          ...r,
+          username: nextUser,
+          password: nextPass,
+        },
+      };
+    }
+    return c;
+  });
+
+  saveClients(nextList, 'wifi');
+  return { clients: nextList, updatedCount };
+}
+
+// ============== EXPENSES (SEPARATE FOR WIFI & DISH) ==============
+export const EXPENSE_CATEGORIES = [
+  'ব্যান্ডউইথ / ফিড বিল',
+  'বিদ্যুৎ ও অফিস ভাড়া',
+  'টেকনিশিয়ান / বেতন',
+  'মিস্ত্রি / কমিশন ও সংযোগ খরচ',
+  'তার / ডিভাইস / রক্ষণাবেক্ষণ',
+  'যাতায়াত ও অন্যান্য',
+] as const;
+
+export function getExpenses(business: BusinessLine = 'wifi'): ExpenseRecord[] {
+  const keys = getKeys(business);
+  try {
+    const raw = localStorage.getItem(keys.EXPENSES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveExpenses(expenses: ExpenseRecord[], business: BusinessLine = 'wifi'): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.EXPENSES, JSON.stringify(expenses));
+  markLocalMutation();
+}
+
+export function addExpense(
+  data: {
+    month: string;
+    date: string;
+    category: string;
+    title: string;
+    amount: number;
+    addedBy: string;
+    notes?: string;
+  },
+  business: BusinessLine = 'wifi'
+): ExpenseRecord[] {
+  const prefix = business === 'dish' ? 'DEXP' : 'EXP';
+  const record: ExpenseRecord = {
+    id: `${prefix}-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 89)}`,
+    businessLine: business,
+    month: data.month,
+    date: data.date || new Date().toISOString().slice(0, 10),
+    category: data.category.trim() || EXPENSE_CATEGORIES[0],
+    title: data.title.trim(),
+    amount: Math.max(0, Math.round(Number(data.amount) || 0)),
+    addedBy: data.addedBy || 'Admin',
+    notes: data.notes?.trim() || undefined,
+  };
+  const updated = [record, ...getExpenses(business)];
+  saveExpenses(updated, business);
+  return updated;
+}
+
+export function updateExpense(
+  updatedRecord: ExpenseRecord,
+  business: BusinessLine = 'wifi'
+): ExpenseRecord[] {
+  const list = getExpenses(business).map((e) =>
+    e.id === updatedRecord.id
+      ? {
+          ...updatedRecord,
+          businessLine: business,
+          amount: Math.max(0, Math.round(Number(updatedRecord.amount) || 0)),
+          title: updatedRecord.title.trim(),
+          category: updatedRecord.category.trim(),
+        }
+      : e
+  );
+  saveExpenses(list, business);
+  return list;
+}
+
+export function deleteExpense(expenseId: string, business: BusinessLine = 'wifi'): ExpenseRecord[] {
+  const list = getExpenses(business).filter((e) => e.id !== expenseId);
+  recordDeletedId('expenses', expenseId);
+  saveExpenses(list, business);
+  return list;
+}
+
+// ============== MONTHLY HISTORICAL SNAPSHOTS ==============
+export function getMonthlySnapshots(business: BusinessLine = 'wifi'): MonthlySnapshot[] {
+  const keys = getKeys(business);
+  try {
+    const raw = localStorage.getItem(keys.SNAPSHOTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMonthlySnapshots(
+  snapshots: MonthlySnapshot[],
+  business: BusinessLine = 'wifi'
+): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.SNAPSHOTS, JSON.stringify(snapshots));
+  markLocalMutation();
+}
+
+export function buildMonthlySnapshot(
+  month: string,
+  business: BusinessLine,
+  clients: Client[],
+  allCollections: CollectionRecord[],
+  allExpenses: ExpenseRecord[]
+): MonthlySnapshot {
+  const monthCollections = allCollections.filter((c) => c.month === month);
+  const monthExpenses = allExpenses.filter((e) => e.month === month);
+  const activeClients = clients.filter((c) => c.status === 'active');
+  const totalExpected =
+    activeClients.reduce((sum, c) => sum + getEffectiveMonthlyBill(c), 0) +
+    clients.reduce((sum, c) => sum + (c.previousDue || 0), 0);
+  const totalCollected = monthCollections.reduce((sum, c) => sum + c.amount, 0);
+  const totalExpense = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const totalDue = clients.reduce((sum, c) => sum + getClientTotalDue(c, month), 0);
+
+  return {
+    month,
+    businessLine: business,
+    savedAt: new Date().toISOString(),
+    totalClients: clients.length,
+    activeClients: activeClients.length,
+    totalExpected,
+    totalCollected,
+    totalExpense,
+    netBalance: totalCollected - totalExpense,
+    totalDue,
+    clients: JSON.parse(JSON.stringify(clients)),
+    collections: JSON.parse(JSON.stringify(monthCollections)),
+    expenses: JSON.parse(JSON.stringify(monthExpenses)),
+  };
+}
+
+export function upsertMonthlySnapshot(
+  snapshot: MonthlySnapshot,
+  business: BusinessLine = 'wifi'
+): MonthlySnapshot[] {
+  const existing = getMonthlySnapshots(business).filter((s) => s.month !== snapshot.month);
+  const next = [snapshot, ...existing];
+  saveMonthlySnapshots(next, business);
+  return next;
+}
+
+// ============== MAIN PORTAL NOTICES ==============
+export function getNotices(): PortalNotice[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.NOTICES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveNotices(notices: PortalNotice[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.NOTICES, JSON.stringify(notices));
+  markLocalMutation();
+}
+
+export function createNotice(data: {
+  title: string;
+  message: string;
+  target: NoticeTarget;
+  createdBy?: string;
+}): PortalNotice[] {
+  const item: PortalNotice = {
+    id: `NTC-${Date.now().toString().slice(-6)}`,
+    title: data.title.trim(),
+    message: data.message.trim(),
+    target: data.target || 'all',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    createdBy: data.createdBy || 'Admin',
+  };
+  const updated = [item, ...getNotices()];
+  saveNotices(updated);
+  return updated;
+}
+
+export function updateNotice(notice: PortalNotice): PortalNotice[] {
+  const updated = getNotices().map((n) => (n.id === notice.id ? notice : n));
+  saveNotices(updated);
+  return updated;
+}
+
+export function deleteNotice(noticeId: string): PortalNotice[] {
+  const updated = getNotices().filter((n) => n.id !== noticeId);
+  recordDeletedId('notices', noticeId);
+  saveNotices(updated);
+  return updated;
+}
+
+// ============== AUTH SESSION PERSISTENCE ==============
+export function getAuthSession(): AuthSession | null {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.AUTH_SESSION);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthSession;
+    if (!parsed || !parsed.isAuthenticated || !parsed.currentRole) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthSession(session: AuthSession): void {
+  try {
+    localStorage.setItem(SHARED_STORAGE_KEYS.AUTH_SESSION, JSON.stringify(session));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearAuthSession(): void {
+  try {
+    localStorage.removeItem(SHARED_STORAGE_KEYS.AUTH_SESSION);
+  } catch {
+    // ignore
+  }
+}
+
+// ============== COLLECTOR CASH SETTLEMENTS / HANDOVER ==============
+export function getSettlements(business: BusinessLine = 'wifi'): CollectorSettlement[] {
+  const keys = getKeys(business);
+  try {
+    const raw = localStorage.getItem(keys.SETTLEMENTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSettlements(
+  list: CollectorSettlement[],
+  business: BusinessLine = 'wifi'
+): void {
+  const keys = getKeys(business);
+  localStorage.setItem(keys.SETTLEMENTS, JSON.stringify(list));
+  markLocalMutation();
+}
+
+export function createSettlement(
+  data: {
+    month: string;
+    date: string;
+    collectorId: string;
+    collectorName: string;
+    amount: number;
+    submittedBy: string;
+    autoVerify?: boolean;
+    notes?: string;
+  },
+  business: BusinessLine = 'wifi'
+): CollectorSettlement[] {
+  const prefix = business === 'dish' ? 'DSET' : 'SET';
+  const now = new Date().toISOString();
+  const record: CollectorSettlement = {
+    id: `${prefix}-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 89)}`,
+    businessLine: business,
+    month: data.month,
+    date: data.date || now.slice(0, 10),
+    collectorId: data.collectorId,
+    collectorName: data.collectorName,
+    amount: Math.max(0, Math.round(Number(data.amount) || 0)),
+    status: data.autoVerify ? 'verified' : 'pending',
+    submittedBy: data.submittedBy,
+    verifiedBy: data.autoVerify ? data.submittedBy : undefined,
+    verifiedAt: data.autoVerify ? now : undefined,
+    notes: data.notes?.trim() || undefined,
+    createdAt: now,
+  };
+  const updated = [record, ...getSettlements(business)];
+  saveSettlements(updated, business);
+  return updated;
+}
+
+export function verifySettlement(
+  settlementId: string,
+  verifierName: string,
+  business: BusinessLine = 'wifi'
+): CollectorSettlement[] {
+  const now = new Date().toISOString();
+  const updated = getSettlements(business).map((s) =>
+    s.id === settlementId
+      ? {
+          ...s,
+          status: 'verified' as const,
+          verifiedBy: verifierName,
+          verifiedAt: now,
+        }
+      : s
+  );
+  saveSettlements(updated, business);
+  return updated;
+}
+
+export function deleteSettlement(
+  settlementId: string,
+  business: BusinessLine = 'wifi'
+): CollectorSettlement[] {
+  const updated = getSettlements(business).filter((s) => s.id !== settlementId);
+  recordDeletedId('settlements', settlementId);
+  saveSettlements(updated, business);
+  return updated;
+}
+
+// ============== INVENTORY & ASSET TRACKING ==============
+export function getInventory(): InventoryItem[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.INVENTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveInventory(items: InventoryItem[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.INVENTORY, JSON.stringify(items));
+  markLocalMutation();
+}
+
+export function getInventoryLogs(): InventoryLog[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.INVENTORY_LOGS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveInventoryLogs(logs: InventoryLog[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.INVENTORY_LOGS, JSON.stringify(logs));
+  markLocalMutation();
+}
+
+export function addInventoryItem(data: {
+  name: string;
+  category: InventoryCategory;
+  unit: 'পিস' | 'মিটার' | 'রোল';
+  totalQty: number;
+  unitPrice: number;
+  serialOrBrand?: string;
+  notes?: string;
+  actor: string;
+}): { items: InventoryItem[]; logs: InventoryLog[] } {
+  const now = new Date().toISOString();
+  const id = `INV-${Date.now().toString().slice(-6)}`;
+  const qty = Math.max(0, Math.round(Number(data.totalQty) || 0));
+  const newItem: InventoryItem = {
+    id,
+    name: data.name.trim(),
+    category: data.category,
+    unit: data.unit,
+    totalQty: qty,
+    usedQty: 0,
+    unitPrice: Math.max(0, Math.round(Number(data.unitPrice) || 0)),
+    serialOrBrand: data.serialOrBrand?.trim() || undefined,
+    notes: data.notes?.trim() || undefined,
+    updatedAt: now,
+  };
+  const items = [newItem, ...getInventory()];
+  saveInventory(items);
+
+  const newLog: InventoryLog = {
+    id: `INVL-${Date.now().toString().slice(-6)}`,
+    itemId: id,
+    itemName: newItem.name,
+    action: 'stock_in',
+    qty,
+    note: 'নতুন স্টক এন্ট্রি',
+    date: now,
+    actor: data.actor,
+  };
+  const logs = [newLog, ...getInventoryLogs()].slice(0, 200);
+  saveInventoryLogs(logs);
+  return { items, logs };
+}
+
+export function adjustInventoryStock(data: {
+  itemId: string;
+  action: 'stock_in' | 'issue_client' | 'return';
+  qty: number;
+  clientId?: string;
+  clientName?: string;
+  note?: string;
+  actor: string;
+}): { items: InventoryItem[]; logs: InventoryLog[] } {
+  const qty = Math.max(1, Math.round(Number(data.qty) || 0));
+  const now = new Date().toISOString();
+  let matchedName = '';
+
+  const items = getInventory().map((item) => {
+    if (item.id !== data.itemId) return item;
+    matchedName = item.name;
+    if (data.action === 'stock_in') {
+      return { ...item, totalQty: item.totalQty + qty, updatedAt: now };
+    }
+    if (data.action === 'issue_client') {
+      const available = Math.max(0, item.totalQty - item.usedQty);
+      const deduct = Math.min(qty, available);
+      return { ...item, usedQty: item.usedQty + deduct, updatedAt: now };
+    }
+    return { ...item, usedQty: Math.max(0, item.usedQty - qty), updatedAt: now };
+  });
+  saveInventory(items);
+
+  const log: InventoryLog = {
+    id: `INVL-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 89)}`,
+    itemId: data.itemId,
+    itemName: matchedName || data.itemId,
+    action: data.action,
+    qty,
+    clientId: data.clientId,
+    clientName: data.clientName,
+    note: data.note?.trim() || undefined,
+    date: now,
+    actor: data.actor,
+  };
+  const logs = [log, ...getInventoryLogs()].slice(0, 200);
+  saveInventoryLogs(logs);
+  return { items, logs };
+}
+
+export function deleteInventoryItem(itemId: string): InventoryItem[] {
+  const items = getInventory().filter((i) => i.id !== itemId);
+  recordDeletedId('inventory', itemId);
+  saveInventory(items);
+  return items;
+}
+
+// ============== OLT & UPSTREAM ISP MAC PORTAL CONFIG ==============
+export const DEFAULT_MIKROTIK_CONFIG: MikrotikConfig = {
+  host: '',
+  port: '80',
+  username: 'admin',
+  password: '',
+  useHttps: false,
+  autoDisableOnOffStatus: false,
+  ispPortalName: 'Upstream ISP MAC Portal',
+  ispPortalUrl: '',
+  ispPortalUsername: '',
+  oltBrand: 'VSOL / BDCOM / C-Data OLT',
+  oltLocalIp: '',
+  perMacCost: 0,
+};
+
+export function getMikrotikConfig(): MikrotikConfig {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.MIKROTIK_CONFIG);
+    if (!raw) return DEFAULT_MIKROTIK_CONFIG;
+    return { ...DEFAULT_MIKROTIK_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_MIKROTIK_CONFIG;
+  }
+}
+
+export function saveMikrotikConfig(cfg: MikrotikConfig): MikrotikConfig {
+  const clean: MikrotikConfig = {
+    host: (cfg.host || '').trim(),
+    port: (cfg.port || '').trim() || (cfg.useHttps ? '443' : '80'),
+    username: (cfg.username || '').trim() || 'admin',
+    password: '',
+    useHttps: Boolean(cfg.useHttps),
+    autoDisableOnOffStatus: Boolean(cfg.autoDisableOnOffStatus),
+    lastSyncedAt: cfg.lastSyncedAt,
+    ispPortalName: (cfg.ispPortalName || '').trim() || 'Upstream ISP MAC Portal',
+    ispPortalUrl: (cfg.ispPortalUrl || '').trim(),
+    ispPortalUsername: (cfg.ispPortalUsername || '').trim(),
+    oltBrand: (cfg.oltBrand || '').trim() || 'VSOL / BDCOM / C-Data OLT',
+    oltLocalIp: (cfg.oltLocalIp || '').trim(),
+    perMacCost: Math.max(0, Math.round(Number(cfg.perMacCost) || 0)),
+  };
+  localStorage.setItem(SHARED_STORAGE_KEYS.MIKROTIK_CONFIG, JSON.stringify(clean));
+  markLocalMutation();
+  return clean;
+}
+
+// ============== DUE REMINDED TODAY TRACKER ==============
+export function getRemindedTodayMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.DUE_REMINDED);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+export function markClientRemindedToday(clientId: string): Record<string, string> {
+  const today = new Date().toISOString().slice(0, 10);
+  const next = { ...getRemindedTodayMap(), [clientId]: today };
+  try {
+    localStorage.setItem(SHARED_STORAGE_KEYS.DUE_REMINDED, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+// ============== FULL STATE SNAPSHOT FOR CROSS-DEVICE SYNC ==============
+export function exportFullStateSnapshot(): AppSyncState {
+  return {
+    wifi: {
+      clients: getClients('wifi'),
+      collections: getCollections('wifi'),
+      editRequests: getEditRequests('wifi'),
+      expenses: getExpenses('wifi'),
+      settlements: getSettlements('wifi'),
+      monthlySnapshots: getMonthlySnapshots('wifi'),
+      currentMonth: getCurrentMonth('wifi'),
+      areas: getAreas('wifi'),
+      subAreas: getSubAreasMap('wifi'),
+    },
+    dish: {
+      clients: getClients('dish'),
+      collections: getCollections('dish'),
+      editRequests: getEditRequests('dish'),
+      expenses: getExpenses('dish'),
+      settlements: getSettlements('dish'),
+      monthlySnapshots: getMonthlySnapshots('dish'),
+      currentMonth: getCurrentMonth('dish'),
+      areas: getAreas('dish'),
+      subAreas: getSubAreasMap('dish'),
+    },
+    complaints: getComplaints(),
+    notices: getNotices(),
+    collectors: getCollectors(),
+    portalPasswords: getPortalPasswords(),
+    whatsAppConfig: getWhatsAppConfig(),
+    inventory: getInventory(),
+    inventoryLogs: getInventoryLogs(),
+    mikrotikConfig: getMikrotikConfig(),
+    gasScriptUrl: (() => {
+      try {
+        return localStorage.getItem(SHARED_STORAGE_KEYS.GAS_URL) || '';
+      } catch {
+        return '';
+      }
+    })(),
+    initialDuesClearedV1: localStorage.getItem(INITIAL_DUES_CLEARED_V1_KEY) === '1',
+    clientUpdatedAt: getLastLocalMutationAt() || Date.now(),
+    deletedIds: getDeletedIds(),
+  };
+}
+
+export function hasMeaningfulLocalData(): boolean {
+  const state = exportFullStateSnapshot();
+  const hasClients = state.wifi.clients.length > 0 || state.dish.clients.length > 0;
+  const hasCollections = state.wifi.collections.length > 0 || state.dish.collections.length > 0;
+  const hasExpenses = state.wifi.expenses.length > 0 || state.dish.expenses.length > 0;
+  const hasSettlements =
+    (state.wifi.settlements?.length || 0) > 0 || (state.dish.settlements?.length || 0) > 0;
+  const hasSnapshots =
+    state.wifi.monthlySnapshots.length > 0 || state.dish.monthlySnapshots.length > 0;
+  const hasComplaints = state.complaints.length > 0;
+  const hasNotices = state.notices.length > 0;
+  const hasInventory = (state.inventory?.length || 0) > 0;
+  const customPasswords =
+    JSON.stringify(state.portalPasswords) !== JSON.stringify(DEFAULT_PORTAL_PASSWORDS);
+  const customCollectors =
+    JSON.stringify(state.collectors) !== JSON.stringify(INITIAL_COLLECTORS);
+  return (
+    hasClients ||
+    hasCollections ||
+    hasExpenses ||
+    hasSettlements ||
+    hasSnapshots ||
+    hasComplaints ||
+    hasNotices ||
+    hasInventory ||
+    customPasswords ||
+    customCollectors
+  );
+}
+
+export function applyRemoteStateSnapshot(state: Partial<AppSyncState>): void {
+  if (!state || typeof state !== 'object') return;
+  suppressMutationTracking = true;
+  try {
+    localStorage.setItem(CLEAN_SLATE_KEY, '1');
+    localStorage.setItem(ROUTER_PPPOE_SYNC_V1_KEY, '1');
+    if (state.initialDuesClearedV1) {
+      localStorage.setItem(INITIAL_DUES_CLEARED_V1_KEY, '1');
+    }
+
+    if (state.deletedIds && typeof state.deletedIds === 'object') {
+      saveDeletedIds(state.deletedIds);
+    }
+
+    const expectedWifiMonth = getExpectedBillingMonthBn('wifi');
+    const expectedDishMonth = getExpectedBillingMonthBn('dish');
+    if (state.wifi) {
+      if (Array.isArray(state.wifi.clients)) saveClients(state.wifi.clients, 'wifi');
+      if (Array.isArray(state.wifi.collections)) saveCollections(state.wifi.collections, 'wifi');
+      if (Array.isArray(state.wifi.editRequests)) saveEditRequests(state.wifi.editRequests, 'wifi');
+      if (Array.isArray(state.wifi.expenses)) saveExpenses(state.wifi.expenses, 'wifi');
+      if (Array.isArray(state.wifi.settlements)) saveSettlements(state.wifi.settlements, 'wifi');
+      if (Array.isArray(state.wifi.monthlySnapshots))
+        saveMonthlySnapshots(state.wifi.monthlySnapshots, 'wifi');
+      if (state.wifi.currentMonth) {
+        const cmp = compareMonths(state.wifi.currentMonth, expectedWifiMonth);
+        setCurrentMonth(cmp !== null && cmp > 0 ? expectedWifiMonth : state.wifi.currentMonth, 'wifi');
+      }
+      if (Array.isArray(state.wifi.areas)) saveAreas(state.wifi.areas, 'wifi');
+      if (state.wifi.subAreas && typeof state.wifi.subAreas === 'object')
+        saveSubAreasMap(state.wifi.subAreas, 'wifi');
+    }
+
+    if (state.dish) {
+      if (Array.isArray(state.dish.clients)) saveClients(state.dish.clients, 'dish');
+      if (Array.isArray(state.dish.collections)) saveCollections(state.dish.collections, 'dish');
+      if (Array.isArray(state.dish.editRequests)) saveEditRequests(state.dish.editRequests, 'dish');
+      if (Array.isArray(state.dish.expenses)) saveExpenses(state.dish.expenses, 'dish');
+      if (Array.isArray(state.dish.settlements)) saveSettlements(state.dish.settlements, 'dish');
+      if (Array.isArray(state.dish.monthlySnapshots))
+        saveMonthlySnapshots(state.dish.monthlySnapshots, 'dish');
+      if (state.dish.currentMonth) {
+        const cmp = compareMonths(state.dish.currentMonth, expectedDishMonth);
+        setCurrentMonth(cmp !== null && cmp > 0 ? expectedDishMonth : state.dish.currentMonth, 'dish');
+      }
+      if (Array.isArray(state.dish.areas)) saveAreas(state.dish.areas, 'dish');
+      if (state.dish.subAreas && typeof state.dish.subAreas === 'object')
+        saveSubAreasMap(state.dish.subAreas, 'dish');
+    }
+
+    if (Array.isArray(state.complaints)) saveComplaints(state.complaints);
+    if (Array.isArray(state.notices)) saveNotices(state.notices);
+    if (Array.isArray(state.collectors) && state.collectors.length > 0) {
+      localStorage.setItem(SHARED_STORAGE_KEYS.COLLECTORS, JSON.stringify(state.collectors));
+    }
+    if (state.portalPasswords && typeof state.portalPasswords === 'object') {
+      localStorage.setItem(
+        SHARED_STORAGE_KEYS.PASSWORDS,
+        JSON.stringify({ ...DEFAULT_PORTAL_PASSWORDS, ...state.portalPasswords })
+      );
+    }
+    if (state.whatsAppConfig && typeof state.whatsAppConfig === 'object') {
+      saveWhatsAppConfig(state.whatsAppConfig);
+    }
+    if (Array.isArray(state.inventory)) saveInventory(state.inventory);
+    if (Array.isArray(state.inventoryLogs)) saveInventoryLogs(state.inventoryLogs);
+    if (state.mikrotikConfig && typeof state.mikrotikConfig === 'object') {
+      saveMikrotikConfig(state.mikrotikConfig);
+    }
+    if (typeof state.gasScriptUrl === 'string' && state.gasScriptUrl.trim()) {
+      try {
+        localStorage.setItem(SHARED_STORAGE_KEYS.GAS_URL, state.gasScriptUrl.trim());
+      } catch {
+        // ignore
+      }
+    }
+
+    localStorage.removeItem(SYNC_META_KEYS.PENDING_PUSH);
+    if (typeof state.clientUpdatedAt === 'number' && state.clientUpdatedAt > 0) {
+      localStorage.setItem(SYNC_META_KEYS.LAST_MUTATION_AT, String(state.clientUpdatedAt));
+    }
+  } catch (e) {
+    console.error('Failed to apply remote sync snapshot:', e);
+  } finally {
+    suppressMutationTracking = false;
+  }
 }

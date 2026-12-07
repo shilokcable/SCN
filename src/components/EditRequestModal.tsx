@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
 import { CollectionRecord, EditRequest } from '../types/isp';
-import { X, Send, AlertTriangle, ShieldCheck, Clock } from 'lucide-react';
+import { X, Send, AlertTriangle, ShieldCheck, Clock, Trash2 } from 'lucide-react';
 
 interface EditRequestModalProps {
   receipt: CollectionRecord;
   collectorName: string;
-  collectorId: 'C1' | 'C2';
+  collectorId: string;
   existingRequest?: EditRequest;
   isAdmin?: boolean;
   onClose: () => void;
   onSubmitRequest: (request: Omit<EditRequest, 'id' | 'requestedAt' | 'status'>) => void;
   onApproveReject?: (requestId: string, status: 'approved' | 'rejected', newAmount?: number) => void;
+  onDeleteReceipt?: (receiptId: string) => void;
 }
 
 export const EditRequestModal: React.FC<EditRequestModalProps> = ({
@@ -22,6 +23,7 @@ export const EditRequestModal: React.FC<EditRequestModalProps> = ({
   onClose,
   onSubmitRequest,
   onApproveReject,
+  onDeleteReceipt,
 }) => {
   const [requestedAmount, setRequestedAmount] = useState<number>(
     existingRequest ? existingRequest.requestedAmount : receipt.amount
@@ -119,7 +121,20 @@ export const EditRequestModal: React.FC<EditRequestModalProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                {onDeleteReceipt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteReceipt(receipt.id);
+                      onClose();
+                    }}
+                    className="flex items-center gap-1 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer mr-auto"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>এন্ট্রি ডিলিট করুন</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onApproveReject(existingRequest.id, 'rejected')}

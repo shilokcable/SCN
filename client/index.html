@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="bn">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#4c1d95" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SCN Client" />
+    <meta name="application-name" content="SCN Client" />
+    <link rel="icon" type="image/svg+xml" href="/client-icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/client-apple-touch-icon.png" />
+    <link rel="manifest" href="/client-manifest.webmanifest" />
+    <script>
+      (function() {
+        try {
+          var rawFetch = window.fetch;
+          var boundFetch = typeof rawFetch === 'function' ? rawFetch.bind(window) : rawFetch;
+          var currentFetch = boundFetch;
+          var desc = {
+            configurable: true,
+            enumerable: true,
+            get: function() {
+              return currentFetch;
+            },
+            set: function(val) {
+              currentFetch = typeof val === 'function' ? val : boundFetch;
+            }
+          };
+          Object.defineProperty(window, 'fetch', desc);
+          if (typeof Window !== 'undefined' && Window.prototype) {
+            try {
+              Object.defineProperty(Window.prototype, 'fetch', desc);
+            } catch (err) {}
+          }
+        } catch (e) {
+          console.warn('Polyfill fetch setter error:', e);
+        }
+      })();
+    </script>
+    <title>SCN Client - গ্রাহক অ্যাপ | Shilok Cable Network</title>
+    <meta name="description" content="Shilok Cable Network গ্রাহক সেলফ-সার্ভিস Android অ্যাপ — বিল, QR রশিদ, রাউটার অ্যাক্সেস ও টেকনিশিয়ান সাপোর্ট।" />
+    <meta property="og:title" content="SCN Client - গ্রাহক অ্যাপ | Shilok Cable Network" />
+    <meta property="og:description" content="Shilok Cable Network গ্রাহক সেলফ-সার্ভিস Android অ্যাপ — বিল, QR রশিদ, রাউটার অ্যাক্সেস ও টেকনিশিয়ান সাপোর্ট।" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-[#f5f3ff] text-slate-900 antialiased font-sans selection:bg-purple-600 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
