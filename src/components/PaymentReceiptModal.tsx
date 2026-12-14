@@ -11,6 +11,7 @@ import {
   resolveClientWhatsAppNumber,
   GeneratedReceiptImage,
 } from '../utils/receiptImage';
+import { formatClientAddress } from '../utils/institutionalBill';
 import {
   Printer,
   X,
@@ -342,7 +343,9 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
           </div>
           <div className="space-y-0.5 border-b border-dashed border-black pb-1.5 mb-1.5">
             <div className="font-bold">{receipt.clientName}</div>
-            {isDish && client?.fatherName && <div>Father: {client.fatherName}</div>}
+            {client?.fatherName && client.fatherName !== '-' && (
+              <div>Father: {client.fatherName}</div>
+            )}
             <div>ID: {receipt.clientId}</div>
             <div>{isDish ? 'Card' : 'PPPoE'}: {receipt.pppoeUsername}</div>
             {client?.mobile && <div>Mob: {client.mobile}</div>}
@@ -577,7 +580,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 </div>
                 <div className="grid grid-cols-12">
                   <span className="col-span-4 font-bold text-[#092b6b]">Address</span>
-                  <span className="col-span-8 font-medium text-slate-800">: {client?.address || 'শিলক, রাঙ্গুনিয়া'}</span>
+                  <span className="col-span-8 font-medium text-slate-800">: {formatClientAddress(client)}</span>
                 </div>
                 <div className="grid grid-cols-12">
                   <span className="col-span-4 font-bold text-[#092b6b]">Mobile</span>

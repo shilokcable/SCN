@@ -26,6 +26,7 @@ import {
   getDishCollectionMonthBn,
   parseMonthToSerial,
 } from '../utils/months';
+import { formatClientAddress } from '../utils/institutionalBill';
 import { SCNLogo } from './SCNLogo';
 import { ClientAvatar } from './ClientAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -75,6 +76,11 @@ import {
   AlertTriangle,
   Building2,
   FileText,
+  CreditCard,
+  CalendarClock,
+  Send,
+  Activity,
+  DatabaseBackup,
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -117,6 +123,15 @@ interface AdminDashboardProps {
   onViewDueCard?: (client: Client) => void;
   onEditClientDue?: (client: Client) => void;
   onClearAllDues?: () => void;
+  pendingOnlinePayCount?: number;
+  pendingServiceReqCount?: number;
+  lowStockCount?: number;
+  onViewStatement?: (client?: Client) => void;
+  onOpenPaymentServiceRequests?: () => void;
+  onOpenBillingAutomation?: () => void;
+  onOpenBulkBroadcast?: () => void;
+  onOpenFiberMonitor?: () => void;
+  onOpenDailyClosingBackup?: () => void;
   onAddExpense: (data: {
     month: string;
     date: string;
@@ -171,6 +186,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onViewDueCard,
   onEditClientDue,
   onClearAllDues,
+  pendingOnlinePayCount = 0,
+  pendingServiceReqCount = 0,
+  lowStockCount = 0,
+  onViewStatement,
+  onOpenPaymentServiceRequests,
+  onOpenBillingAutomation,
+  onOpenBulkBroadcast,
+  onOpenFiberMonitor,
+  onOpenDailyClosingBackup,
   onAddExpense,
   onUpdateExpense,
   onDeleteExpense,
@@ -1051,10 +1075,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenInventoryModal}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Package className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span className="truncate">স্টক ও মালামাল</span>
+                  </span>
+                  {lowStockCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black tabular-nums shrink-0">
+                      {lowStockCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onOpenPaymentServiceRequests && (
+                <button
+                  type="button"
+                  onClick={onOpenPaymentServiceRequests}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <CreditCard className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="truncate">অনলাইন পেমেন্ট ও রিকোয়েস্ট</span>
+                  </span>
+                  {pendingOnlinePayCount + pendingServiceReqCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums shrink-0">
+                      {pendingOnlinePayCount + pendingServiceReqCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onViewStatement && (
+                <button
+                  type="button"
+                  onClick={() => onViewStatement()}
                   className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <Package className="w-4 h-4 text-blue-700 shrink-0" />
-                  <span className="truncate">স্টক ও মালামাল</span>
+                  <History className="w-4 h-4 text-[#0f2347] shrink-0" />
+                  <span className="truncate">গ্রাহক স্টেটমেন্ট</span>
+                </button>
+              )}
+
+              {onOpenBillingAutomation && (
+                <button
+                  type="button"
+                  onClick={onOpenBillingAutomation}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <CalendarClock className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span className="truncate">অটো বিলিং কাটঅফ</span>
+                </button>
+              )}
+
+              {onOpenBulkBroadcast && (
+                <button
+                  type="button"
+                  onClick={onOpenBulkBroadcast}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Send className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="truncate">বাল্ক WhatsApp</span>
+                </button>
+              )}
+
+              {onOpenFiberMonitor && (
+                <button
+                  type="button"
+                  onClick={onOpenFiberMonitor}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Activity className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span className="truncate">ফাইবার ও OLT সিগন্যাল</span>
+                </button>
+              )}
+
+              {onOpenDailyClosingBackup && (
+                <button
+                  type="button"
+                  onClick={onOpenDailyClosingBackup}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <DatabaseBackup className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <span className="truncate">দৈনিক ক্লোজিং ও ব্যাকআপ</span>
                 </button>
               )}
 
@@ -1446,7 +1550,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             এডিট
                           </button>
                         )}
-                        {onViewDueCard && (
+                        {c.status === 'active' && onViewDueCard && (
                           <button
                             type="button"
                             onClick={() => onViewDueCard(c)}
@@ -1633,13 +1737,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               ? `${c.id} · কার্ড: ${c.pppoeUsername}`
                               : `${c.id} · ${c.pppoeUsername}`}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {(() => {
-                              const boxOrPara = c.subArea?.trim() || c.boxNo?.trim() || '';
-                              return isDish
-                                ? `${c.area}${boxOrPara ? ` · ${boxOrPara}` : ''}${c.address && c.address !== c.area ? ` · ${c.address}` : ''}`
-                                : `${c.area}${boxOrPara ? ` · ${boxOrPara}` : ''}`;
-                            })()}
+                          <div className="text-[11px] text-slate-500 truncate" title={formatClientAddress(c)}>
+                            {formatClientAddress(c)}
                             {disc > 0 ? ` · ছাড় -৳${disc}` : ''}
                             {c.paidUntilMonth ? ` · পেইড: ${c.paidUntilMonth}` : ''}
                             {adv > 0 ? ` · অগ্রিম: ৳${adv}` : ''}
@@ -1739,8 +1838,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       )}
                     </div>
 
-                    {(onOpenInstitutionalBill || (due > 0 && onViewDueCard)) && (
+                    {(onOpenInstitutionalBill ||
+                      onViewStatement ||
+                      (c.status === 'active' && due > 0 && onViewDueCard)) && (
                       <div className="flex flex-wrap gap-2">
+                        {onViewStatement && (
+                          <button
+                            type="button"
+                            onClick={() => onViewStatement(c)}
+                            className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition-colors"
+                          >
+                            <History className="w-3.5 h-3.5 text-amber-300" />
+                            <span>স্টেটমেন্ট</span>
+                          </button>
+                        )}
                         {onOpenInstitutionalBill && (
                           <button
                             type="button"
@@ -1751,7 +1862,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span>অফিশিয়াল বিল</span>
                           </button>
                         )}
-                        {due > 0 && onViewDueCard && (
+                        {c.status === 'active' && due > 0 && onViewDueCard && (
                           <button
                             type="button"
                             onClick={() => onViewDueCard(c)}
@@ -1883,24 +1994,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td className="py-2.5 px-3 text-slate-600">
                         {(() => {
                           const boxOrPara = c.subArea?.trim() || c.boxNo?.trim() || '';
-                          return isDish ? (
+                          const formattedAddr = formatClientAddress(c);
+                          return (
                             <div>
                               <div className="font-semibold text-slate-800">{c.area}</div>
                               {boxOrPara ? (
                                 <div className="text-[10px] font-bold text-blue-700">{boxOrPara}</div>
                               ) : null}
-                              {c.address && c.address !== c.area && (
-                                <div className="text-[10px] text-slate-500 max-w-[160px] truncate" title={c.address}>
-                                  {c.address}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div>
-                              <div className="font-semibold text-slate-800">{c.area}</div>
-                              {boxOrPara ? (
-                                <div className="text-[10px] font-bold text-blue-700">{boxOrPara}</div>
-                              ) : null}
+                              <div
+                                className="text-[10px] text-slate-500 max-w-[200px] truncate"
+                                title={formattedAddr}
+                              >
+                                {formattedAddr}
+                              </div>
                             </div>
                           );
                         })()}
@@ -1951,6 +2057,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
+                          {onViewStatement && (
+                            <button
+                              type="button"
+                              onClick={() => onViewStatement(c)}
+                              className="p-1.5 rounded-md bg-slate-100 hover:bg-slate-900 text-slate-800 hover:text-white cursor-pointer transition-colors"
+                              title="গ্রাহক পেমেন্ট স্টেটমেন্ট (৬ মাস / ১২ মাস / কাস্টম)"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           {onOpenInstitutionalBill && (
                             <button
                               type="button"
@@ -1961,7 +2077,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <FileText className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {due > 0 && onViewDueCard && (
+                          {c.status === 'active' && due > 0 && onViewDueCard && (
                             <button
                               type="button"
                               onClick={() => onViewDueCard(c)}

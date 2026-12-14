@@ -6,7 +6,9 @@ import {
   INSTITUTIONAL_MESSAGE_PRESETS,
   amountToWordsEn,
   computeInstitutionalBillBreakdown,
+  formatClientAddress,
 } from '../utils/institutionalBill';
+import { getClientTotalDue } from '../utils/storage';
 import { toBanglaDigits } from '../utils/months';
 import {
   GeneratedReceiptImage,
@@ -181,30 +183,78 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
   const defaultClient = initialClient || clients[0] || null;
   const [selectedClientId, setSelectedClientId] = useState<string>(defaultClient?.id || '');
   const [clientSearch, setClientSearch] = useState('');
+  const [onlyDueFilter, setOnlyDueFilter] = useState(false);
   const [showSetupDrawer, setShowSetupDrawer] = useState(true);
+
+  useEffect(() => {
+    if (initialClient?.id) {
+      setSelectedClientId(initialClient.id);
+    }
+  }, [initialClient?.id]);
+
+  const dueClientsCount = useMemo(
+    () => clients.filter((c) => getClientTotalDue(c, currentMonth) > 0).length,
+    [clients, currentMonth]
+  );
+
+  const filteredClientOptions = useMemo(() => {
+    const q = clientSearch.trim().toLowerCase();
+    const baseList = onlyDueFilter
+      ? clients.filter((c) => getClientTotalDue(c, currentMonth) > 0)
+      : clients;
+    if (!q) return baseList;
+
+    const matched = baseList.filter(
+      (c) =>
+        c.clientName.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q) ||
+        c.pppoeUsername.toLowerCase().includes(q) ||
+        c.mobile.toLowerCase().includes(q) ||
+        c.area.toLowerCase().includes(q) ||
+        c.address.toLowerCase().includes(q) ||
+        (c.subArea || '').toLowerCase().includes(q) ||
+        (c.boxNo || '').toLowerCase().includes(q)
+    );
+
+    // Put exact ID / PPPoE matches first so typing an ID selects that exact client immediately
+    return matched.sort((a, b) => {
+      const aExact =
+        a.id.toLowerCase() === q || a.pppoeUsername.toLowerCase() === q ? 0 : 1;
+      const bExact =
+        b.id.toLowerCase() === q || b.pppoeUsername.toLowerCase() === q ? 0 : 1;
+      return aExact - bExact;
+    });
+  }, [clients, clientSearch, onlyDueFilter, currentMonth]);
+
+  // Keep selectedClientId synchronized whenever search or filter changes so <select> never desyncs from state
+  useEffect(() => {
+    if (filteredClientOptions.length === 0) return;
+    const q = clientSearch.trim().toLowerCase();
+    if (q) {
+      const exactMatch = filteredClientOptions.find(
+        (c) => c.id.toLowerCase() === q || c.pppoeUsername.toLowerCase() === q
+      );
+      if (exactMatch && exactMatch.id !== selectedClientId) {
+        setSelectedClientId(exactMatch.id);
+        return;
+      }
+    }
+    const stillVisible = filteredClientOptions.some((c) => c.id === selectedClientId);
+    if (!stillVisible) {
+      setSelectedClientId(filteredClientOptions[0].id);
+    }
+  }, [filteredClientOptions, selectedClientId, clientSearch]);
 
   const client = useMemo(
     () => clients.find((c) => c.id === selectedClientId) || defaultClient,
     [clients, selectedClientId, defaultClient]
   );
 
-  const filteredClientOptions = useMemo(() => {
-    const q = clientSearch.trim().toLowerCase();
-    if (!q) return clients;
-    return clients.filter(
-      (c) =>
-        c.clientName.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        c.pppoeUsername.toLowerCase().includes(q) ||
-        c.mobile.toLowerCase().includes(q) ||
-        c.area.toLowerCase().includes(q)
-    );
-  }, [clients, clientSearch]);
-
   const businessNumber = whatsAppConfig?.businessNumber || '01815528967';
 
   // Editable invoice fields
   const [billToName, setBillToName] = useState('');
+  const [billAddress, setBillAddress] = useState('');
   const [attentionLine, setAttentionLine] = useState('অধ্যক্ষ / ম্যানেজার / হিসাবরক্ষণ কর্মকর্তা');
   const [invoiceNo, setInvoiceNo] = useState('');
   const [issueDateIso, setIssueDateIso] = useState(() => new Date().toISOString().slice(0, 10));
@@ -235,10 +285,12 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
     const inv = `SCN-BILL-${ym}-${cleanId}`;
     const dueSummary = breakdown.dueMonthNames.join(', ');
     const dueDateStr = formatInputDateToDisplay(dueDateIso);
+    const hasPreviousArrears = breakdown.previousDue > 0;
+    const hasAnyDue = breakdown.totalPayable > 0;
     const defaultPresetId =
-      breakdown.previousDue > client.monthlyFee && breakdown.previousDue > 0
+      hasPreviousArrears && breakdown.totalPayable > breakdown.netMonthlyBill
         ? 'overdue'
-        : breakdown.previousDue > 0
+        : hasAnyDue
         ? 'standard'
         : 'regular';
     const presetObj =
@@ -246,12 +298,17 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
       INSTITUTIONAL_MESSAGE_PRESETS[0];
 
     setBillToName(client.clientName);
+    setBillAddress(formatClientAddress(client));
     setInvoiceNo(inv);
     setLineItems(breakdown.items);
     setDueMonthsSummary(dueSummary);
     setSubjectLine(
-      breakdown.previousDue > 0
+      hasPreviousArrears
         ? `${currentMonth} মাসের বিল ও পূর্ববর্তী বকেয়া (${dueSummary}) পরিশোধ সংক্রান্ত।`
+        : hasAnyDue
+        ? `${currentMonth} মাসের ${
+            client.businessLine === 'dish' ? 'ডিশ কেবল সেবা' : 'ব্রডব্যান্ড ইন্টারনেট সেবা'
+          } বিল পরিশোধ সংক্রান্ত।`
         : `${currentMonth} মাসের মাসিক ${
             client.businessLine === 'dish' ? 'ডিশ কেবল সেবা' : 'ব্রডব্যান্ড ইন্টারনেট সেবা'
           } বিল।`
@@ -261,8 +318,8 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
       presetObj.build({
         clientName: client.clientName,
         currentMonth,
-        dueMonthsSummary: dueSummary,
-        hasPreviousDue: breakdown.previousDue > 0,
+        dueMonthsSummary: dueSummary || currentMonth,
+        hasPreviousDue: hasPreviousArrears,
         totalPayable: breakdown.totalPayable,
         businessNumber,
         dueDateFormatted: dueDateStr,
@@ -317,6 +374,7 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
       issueDate: issueDateDisplay,
       dueDate: dueDateDisplay,
       billToName: billToName.trim() || client.clientName,
+      billAddress: billAddress.trim() || formatClientAddress(client),
       attentionLine: attentionLine.trim() || 'কর্তৃপক্ষ',
       subjectLine: subjectLine.trim(),
       dueMonthsSummary: dueMonthsSummary.trim(),
@@ -450,13 +508,7 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
     setLineItems((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const fullAddress = [
-    client.address && client.address !== '-' ? client.address : '',
-    client.area || '',
-    client.subArea?.trim() || client.boxNo?.trim() || '',
-  ]
-    .filter(Boolean)
-    .join(', ');
+  const fullAddress = billAddress.trim() || formatClientAddress(client);
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-sm overflow-y-auto print:static print:inset-auto print:block print:p-0 print:bg-white print:overflow-visible">
@@ -557,43 +609,116 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
         {showSetupDrawer && (
           <div className="no-print bg-slate-50 border-b border-slate-200 p-4 space-y-4">
             {/* Client Picker Row */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-5">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  প্রতিষ্ঠান / গ্রাহক খুঁজুন
-                </label>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={clientSearch}
-                    onChange={(e) => setClientSearch(e.target.value)}
-                    placeholder="নাম, ID, মোবাইল বা এলাকা দিয়ে খুঁজুন..."
-                    className="w-full min-h-[38px] pl-8 pr-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
-                  />
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      প্রতিষ্ঠান / গ্রাহক খুঁজুন (ID / নাম / ঠিকানা)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyDueFilter((v) => !v)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-colors ${
+                        onlyDueFilter
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {onlyDueFilter
+                        ? `শুধু বকেয়া (${dueClientsCount}) ✓`
+                        : `বকেয়া ফিল্টার (${dueClientsCount})`}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={clientSearch}
+                      onChange={(e) => setClientSearch(e.target.value)}
+                      placeholder="ID (যেমন SCN-0012), নাম বা ঠিকানা লিখুন..."
+                      className="w-full min-h-[38px] pl-8 pr-8 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                    {clientSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setClientSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        title="Clear Search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="md:col-span-7">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    বিলের জন্য গ্রাহক নির্বাচন করুন ({filteredClientOptions.length} জন)
+                  </label>
+                  <select
+                    value={client.id}
+                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    {filteredClientOptions.length === 0 ? (
+                      <option value={client.id}>কোনো ম্যাচিং গ্রাহক পাওয়া যায়নি</option>
+                    ) : (
+                      filteredClientOptions.map((c) => {
+                        const cTotalDue = getClientTotalDue(c, currentMonth);
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {c.id} — {c.clientName} ({formatClientAddress(c)}
+                            {cTotalDue > 0 ? ` · মোট বকেয়া ৳${cTotalDue}` : ' · ৳0'})
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
                 </div>
               </div>
-              <div className="md:col-span-7">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  বিলের জন্য গ্রাহক নির্বাচন করুন ({filteredClientOptions.length} জন)
-                </label>
-                <select
-                  value={client.id}
-                  onChange={(e) => setSelectedClientId(e.target.value)}
-                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
-                >
-                  {filteredClientOptions.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.id} — {c.clientName} ({c.area}
-                      {c.previousDue > 0 ? ` · পূর্ব বকেয়া ৳${c.previousDue}` : ''})
-                    </option>
-                  ))}
-                </select>
+
+              {/* Quick clickable match list when searching so user can pick exact client with 1 click */}
+              {clientSearch.trim() && filteredClientOptions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {filteredClientOptions.slice(0, 6).map((c) => {
+                    const cTotalDue = getClientTotalDue(c, currentMonth);
+                    const isSelected = c.id === client.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedClientId(c.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#0f2347] text-white border-[#0f2347]'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
+                        }`}
+                      >
+                        <span className="font-mono font-bold">{c.id}</span> · {c.clientName}
+                        {cTotalDue > 0 ? ` (বকেয়া ৳${cTotalDue})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Live selected-client verification strip */}
+              <div className="px-3 py-2 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+                <div>
+                  <span className="font-bold text-[#0f2347]">নির্বাচিত ID: {client.id}</span>
+                  <span className="mx-1.5 text-slate-300">·</span>
+                  <span>ঠিকানা: <strong>{formatClientAddress(client)}</strong></span>
+                </div>
+                <div className="font-mono font-bold tabular-nums">
+                  পূর্ব বকেয়া: <span className="text-amber-700">৳{client.previousDue || 0}</span>
+                  <span className="mx-1.5 text-slate-300">|</span>
+                  মোট বকেয়া: <span className={totalPayable > 0 ? 'text-rose-700' : 'text-emerald-700'}>৳{totalPayable}</span>
+                </div>
               </div>
             </div>
 
             {/* Institutional Header Inputs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
                   প্রতিষ্ঠানের নাম / প্রাপক (Bill To)
@@ -603,6 +728,17 @@ export const InstitutionalBillModal: React.FC<InstitutionalBillModalProps> = ({
                   value={billToName}
                   onChange={(e) => setBillToName(e.target.value)}
                   className="w-full min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  ঠিকানা / এলাকা (Address)
+                </label>
+                <input
+                  type="text"
+                  value={billAddress}
+                  onChange={(e) => setBillAddress(e.target.value)}
+                  className="w-full min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
                 />
               </div>
               <div>

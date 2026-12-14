@@ -2,6 +2,7 @@ import {
   AppSyncState,
   BusinessLedgerPayload,
   Client,
+  ClientServiceRequest,
   Collector,
   CollectorSettlement,
   CollectionRecord,
@@ -11,6 +12,7 @@ import {
   InventoryItem,
   InventoryLog,
   MonthlySnapshot,
+  OnlinePaymentRequest,
   PortalNotice,
 } from '../types/isp';
 import { DEFAULT_PORTAL_PASSWORDS, DEFAULT_WHATSAPP_CONFIG, INITIAL_COLLECTORS } from './storage';
@@ -48,6 +50,8 @@ export function mergeDeletedIds(
     collectors: unionStrings(a?.collectors, b?.collectors),
     wifiAreas: unionStrings(a?.wifiAreas, b?.wifiAreas),
     dishAreas: unionStrings(a?.dishAreas, b?.dishAreas),
+    onlinePaymentRequests: unionStrings(a?.onlinePaymentRequests, b?.onlinePaymentRequests),
+    serviceRequests: unionStrings(a?.serviceRequests, b?.serviceRequests),
   };
 }
 
@@ -120,6 +124,10 @@ function mergeClients(
         winner.advanceBalance !== undefined ? winner.advanceBalance : loser.advanceBalance,
       oltPort: winner.oltPort || loser.oltPort,
       onuMac: winner.onuMac || loser.onuMac,
+      onuRxPower: winner.onuRxPower !== undefined ? winner.onuRxPower : loser.onuRxPower,
+      tjBoxCode: winner.tjBoxCode || loser.tjBoxCode,
+      signalCheckedAt: winner.signalCheckedAt || loser.signalCheckedAt,
+      signalNote: winner.signalNote || loser.signalNote,
       portalPassword: winner.portalPassword || loser.portalPassword,
       paidUntilMonth: winner.paidUntilMonth || loser.paidUntilMonth,
       lastPaymentDate: winner.lastPaymentDate || loser.lastPaymentDate,
@@ -421,6 +429,43 @@ export function mergeAppSyncStates(
     ? incoming.mikrotikConfig || base.mikrotikConfig
     : base.mikrotikConfig || incoming.mikrotikConfig;
 
+  const onlinePaymentRequests = mergeById<OnlinePaymentRequest>(
+    base.onlinePaymentRequests,
+    incoming.onlinePaymentRequests,
+    deleted.onlinePaymentRequests || [],
+    preferIncoming,
+    (b, i) => {
+      if (b.status !== 'pending' && i.status === 'pending') return b;
+      if (i.status !== 'pending' && b.status === 'pending') return i;
+      return String(i.reviewedAt || i.submittedAt || '') >= String(b.reviewedAt || b.submittedAt || '')
+        ? i
+        : b;
+    }
+  );
+
+  const serviceRequests = mergeById<ClientServiceRequest>(
+    base.serviceRequests,
+    incoming.serviceRequests,
+    deleted.serviceRequests || [],
+    preferIncoming,
+    (b, i) => {
+      if (b.status !== 'pending' && i.status === 'pending') return b;
+      if (i.status !== 'pending' && b.status === 'pending') return i;
+      return String(i.reviewedAt || i.submittedAt || '') >= String(b.reviewedAt || b.submittedAt || '')
+        ? i
+        : b;
+    }
+  );
+
+  const billingAutomationConfig = preferIncoming
+    ? incoming.billingAutomationConfig || base.billingAutomationConfig
+    : base.billingAutomationConfig || incoming.billingAutomationConfig;
+
+  const lastBackupAt =
+    String(incoming.lastBackupAt || '') >= String(base.lastBackupAt || '')
+      ? incoming.lastBackupAt || base.lastBackupAt
+      : base.lastBackupAt || incoming.lastBackupAt;
+
   const hasNonEmptyDeleted = Object.values(deleted).some((arr) => Array.isArray(arr) && arr.length > 0);
 
   return {
@@ -433,6 +478,10 @@ export function mergeAppSyncStates(
     whatsAppConfig,
     inventory: mergedInventory,
     inventoryLogs: mergedInventoryLogs,
+    onlinePaymentRequests,
+    serviceRequests,
+    ...(billingAutomationConfig ? { billingAutomationConfig } : {}),
+    ...(lastBackupAt ? { lastBackupAt } : {}),
     ...(mikrotikConfig ? { mikrotikConfig } : {}),
     ...(gasUrl ? { gasScriptUrl: gasUrl } : {}),
     initialDuesClearedV1: Boolean(base.initialDuesClearedV1 || incoming.initialDuesClearedV1),

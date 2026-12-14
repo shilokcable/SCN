@@ -53,7 +53,6 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
     clientOnlyMode ? 'client' : 'admin'
   );
   const [collectorChoice, setCollectorChoice] = useState<string>(collectors[0]?.id || 'C1');
-  const [clientBusinessChoice, setClientBusinessChoice] = useState<'auto' | BusinessLine>('auto');
   const [clientIdentifier, setClientIdentifier] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -210,19 +209,14 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
     if (activePortal === 'client') {
       const q = clientIdentifier.trim().toLowerCase();
       if (!q) {
-        setErrorMsg('আপনার ক্লায়েন্ট আইডি, PPPoE / বক্স নং বা মোবাইল নম্বর লিখুন।');
+        setErrorMsg('আপনার ক্লায়েন্ট আইডি, PPPoE ইউজার বা মোবাইল নম্বর লিখুন।');
         return;
       }
 
-      const pool: { client: Client; line: BusinessLine }[] =
-        clientBusinessChoice === 'wifi'
-          ? wifiClients.map((c) => ({ client: c, line: 'wifi' }))
-          : clientBusinessChoice === 'dish'
-          ? dishClients.map((c) => ({ client: c, line: 'dish' }))
-          : [
-              ...wifiClients.map((c) => ({ client: c, line: 'wifi' as BusinessLine })),
-              ...dishClients.map((c) => ({ client: c, line: 'dish' as BusinessLine })),
-            ];
+      const pool: { client: Client; line: BusinessLine }[] = wifiClients.map((c) => ({
+        client: c,
+        line: 'wifi' as BusinessLine,
+      }));
 
       const cleanQ = q.replace(/[^0-9]/g, '');
       const matched = pool.find(({ client }) => {
@@ -236,7 +230,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
       });
 
       if (!matched) {
-        setErrorMsg('এই আইডি বা মোবাইল নম্বরে কোনো গ্রাহক খুঁজে পাওয়া যায়নি!');
+        setErrorMsg('এই আইডি, PPPoE বা মোবাইল নম্বরে কোনো WiFi গ্রাহক খুঁজে পাওয়া যায়নি!');
         return;
       }
 
@@ -251,7 +245,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
         return;
       }
 
-      onLoginSuccess('client', { client: matched.client, businessLine: matched.line });
+      onLoginSuccess('client', { client: matched.client, businessLine: 'wifi' });
     }
   };
 
@@ -286,83 +280,61 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
     {
       id: 'client',
       title: 'Client',
-      sub: 'গ্রাহক পোর্টাল',
+      sub: 'WiFi গ্রাহক পোর্টাল',
       icon: <UserCheck className="w-5 h-5" />,
-      activeClass: 'bg-purple-700 text-white border-purple-700',
+      activeClass: 'bg-[#0284c7] text-white border-[#0284c7]',
     },
   ];
 
-  // ============== DEDICATED STANDALONE CLIENT ANDROID APP LOGIN ==============
+  // ============== DEDICATED STANDALONE CLIENT APP LOGIN (WiFi ONLY) ==============
   if (clientOnlyMode) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-[#2e1065] via-[#4c1d95] to-[#6d28d9] flex flex-col items-center justify-center p-3 sm:p-5">
-        <div className="w-full max-w-md space-y-3">
-          <div className="bg-white rounded-3xl shadow-2xl border border-purple-200 overflow-hidden">
-            <div className="bg-gradient-to-r from-[#3b0764] via-[#5b21b6] to-[#6d28d9] px-5 py-5 text-white flex flex-col items-center text-center">
+      <div className="min-h-screen bg-[#071836] flex flex-col items-center justify-center p-3 sm:p-5">
+        <div className="w-full max-w-md space-y-3.5">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-gradient-to-br from-[#081f47] via-[#0b3b8c] to-[#0284c7] px-5 py-6 text-white flex flex-col items-center text-center">
               <img
                 src="/client-pwa-192x192.png"
                 alt="SCN Client"
-                className="w-16 h-16 rounded-2xl border-2 border-white/25 shadow-lg mb-2.5"
+                className="w-16 h-16 rounded-2xl border border-white/25 shadow-lg mb-3"
               />
-              <h1 className="text-lg sm:text-xl font-black tracking-tight">SCN Client App</h1>
-              <p className="text-xs text-purple-100 mt-0.5 font-medium">
-                Shilok Cable Network • গ্রাহক সেলফ-সার্ভিস অ্যাপ
+              <h1 className="text-xl font-black tracking-tight text-white">SCN Fiber WiFi App</h1>
+              <p className="text-xs text-sky-100 mt-0.5 font-medium">
+                Shilok Cable Network · গ্রাহক সেলফ-সার্ভিস পোর্টাল
               </p>
-              <p className="text-[11px] text-amber-300 mt-1 font-bold">
-                মাসিক বিল, ডিজিটাল রশিদ, রাউটার ও টেকনিশিয়ান সাপোর্ট
+              <p className="text-[11px] text-amber-300 mt-1.5 font-bold">
+                বিল ও রশিদ · রাউটার কন্ট্রোল · FTP মুভি ও লাইভ টিভি · সাপোর্ট
               </p>
             </div>
 
-            <div className="p-4 sm:p-6 space-y-4">
-              <NoticeBanner notices={notices} viewer="client" compact />
+            <div className="p-5 sm:p-6 space-y-4">
+              <NoticeBanner notices={notices} viewer="client" businessLine="wifi" compact />
 
               {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-semibold flex items-start gap-2">
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <span>{errorMsg}</span>
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-3.5 bg-[#faf5ff] p-4 rounded-2xl border border-purple-200">
+              <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#3b0764] mb-1.5">সংযোগের ধরন</label>
-                  <div className="grid grid-cols-3 gap-2 text-xs font-bold">
-                    {(['auto', 'wifi', 'dish'] as const).map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => setClientBusinessChoice(opt)}
-                        className={`min-h-[44px] py-2 px-2 rounded-xl border cursor-pointer transition ${
-                          clientBusinessChoice === opt
-                            ? opt === 'wifi'
-                              ? 'bg-[#0b3b8c] text-white border-[#0b3b8c]'
-                              : 'bg-purple-700 text-white border-purple-700'
-                            : 'bg-white text-slate-600 border-purple-200'
-                        }`}
-                      >
-                        {opt === 'auto' ? 'Auto (সব)' : opt === 'wifi' ? 'WiFi' : 'Dish'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#3b0764] mb-1.5">
-                    গ্রাহক আইডি / IP / PPPoE / মোবাইল
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    গ্রাহক আইডি / PPPoE / IP / মোবাইল নম্বর
                   </label>
                   <input
                     type="text"
                     value={clientIdentifier}
                     onChange={(e) => setClientIdentifier(e.target.value)}
-                    placeholder="আপনার IP, PPPoE অথবা Client ID লিখুন"
-                    className="w-full min-h-[46px] bg-white border border-purple-200 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:border-purple-600"
+                    placeholder="যেমন: SCN-0001 অথবা 018XXXXXXXX"
+                    className="w-full min-h-[46px] bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:bg-white focus:border-[#0b3b8c]"
                     required
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#3b0764] mb-1.5">
-                    গ্রাহক পাসওয়ার্ড (অথবা মোবাইল নম্বর)
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    পাসওয়ার্ড (অথবা নিবন্ধিত মোবাইল নম্বর)
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -370,8 +342,8 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                       type={showPassword ? 'text' : 'password'}
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
-                      placeholder="পাসওয়ার্ড লিখুন..."
-                      className="w-full min-h-[46px] bg-white border border-purple-200 rounded-xl pl-10 pr-12 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:border-purple-600"
+                      placeholder="আপনার পাসওয়ার্ড লিখুন..."
+                      className="w-full min-h-[46px] bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-12 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:bg-white focus:border-[#0b3b8c]"
                       required
                     />
                     <button
@@ -387,15 +359,15 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-[#4c1d95] to-[#7c3aed] hover:brightness-110 active:scale-[0.99] text-white font-black text-sm shadow-lg transition cursor-pointer"
+                  className="w-full min-h-[48px] flex items-center justify-center gap-2 py-3 rounded-xl bg-[#0b3b8c] hover:bg-[#082d6f] active:scale-[0.99] text-white font-bold text-sm shadow-md transition cursor-pointer"
                 >
                   <LogIn className="w-4 h-4" />
-                  <span>আমার অ্যাকাউন্টে প্রবেশ করুন</span>
+                  <span>অ্যাকাউন্টে প্রবেশ করুন</span>
                 </button>
               </form>
 
               <p className="text-center text-[11px] font-medium text-slate-500">
-                আপনার নির্ধারিত পাসওয়ার্ড অথবা নিবন্ধিত মোবাইল নম্বর দিয়ে লগইন করুন।
+                লগইন সংক্রান্ত সহায়তার জন্য হটলাইন: 01815528967
               </p>
             </div>
           </div>
@@ -466,14 +438,14 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
             </div>
 
             {selectedPortal === 'client' && (
-              <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 flex items-center justify-between gap-2 text-xs">
+              <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
-                  <div className="font-extrabold text-purple-950">গ্রাহকদের আলাদা Android App রয়েছে</div>
-                  <div className="text-[11px] text-purple-700 truncate">শুধুমাত্র গ্রাহকদের জন্য পৃথক পোর্টাল ও অ্যাপ</div>
+                  <div className="font-extrabold text-[#092b6b]">WiFi গ্রাহকদের আলাদা Android App রয়েছে</div>
+                  <div className="text-[11px] text-slate-600 truncate">শুধুমাত্র WiFi গ্রাহকদের জন্য পৃথক পোর্টাল ও অ্যাপ</div>
                 </div>
                 <a
                   href="/client/"
-                  className="shrink-0 px-3 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-[11px]"
+                  className="shrink-0 px-3 py-2 rounded-xl bg-[#0b3b8c] hover:bg-[#082d6f] text-white font-bold text-[11px]"
                 >
                   Client App খুলুন
                 </a>
@@ -518,43 +490,19 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
               )}
 
               {selectedPortal === 'client' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-bold text-[#092b6b] mb-1.5">সংযোগের ধরন</label>
-                    <div className="grid grid-cols-3 gap-2 text-xs font-bold">
-                      {(['auto', 'wifi', 'dish'] as const).map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setClientBusinessChoice(opt)}
-                          className={`min-h-[44px] py-2 px-2 rounded-xl border cursor-pointer transition ${
-                            clientBusinessChoice === opt
-                              ? opt === 'dish'
-                                ? 'bg-purple-600 text-white border-purple-600'
-                                : 'bg-[#0b3b8c] text-white border-[#0b3b8c]'
-                              : 'bg-white text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {opt === 'auto' ? 'Auto (সব)' : opt === 'wifi' ? 'WiFi' : 'Dish'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-[#092b6b] mb-1.5">
-                      ক্লায়েন্ট আইডি / IP / PPPoE / মোবাইল
-                    </label>
-                    <input
-                      type="text"
-                      value={clientIdentifier}
-                      onChange={(e) => setClientIdentifier(e.target.value)}
-                      placeholder="আপনার IP, PPPoE অথবা Client ID লিখুন"
-                      className="w-full min-h-[46px] bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:border-blue-600"
-                      required
-                    />
-                  </div>
-                </>
+                <div>
+                  <label className="block text-xs font-bold text-[#092b6b] mb-1.5">
+                    গ্রাহক আইডি / PPPoE / IP / মোবাইল নম্বর
+                  </label>
+                  <input
+                    type="text"
+                    value={clientIdentifier}
+                    onChange={(e) => setClientIdentifier(e.target.value)}
+                    placeholder="আপনার Client ID, PPPoE অথবা মোবাইল নম্বর লিখুন"
+                    className="w-full min-h-[46px] bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+                    required
+                  />
+                </div>
               )}
 
               <div>

@@ -284,6 +284,10 @@ function mergeClientsServer(
         winner.advanceBalance !== undefined ? winner.advanceBalance : loser.advanceBalance,
       oltPort: winner.oltPort || loser.oltPort,
       onuMac: winner.onuMac || loser.onuMac,
+      onuRxPower: winner.onuRxPower !== undefined ? winner.onuRxPower : loser.onuRxPower,
+      tjBoxCode: winner.tjBoxCode || loser.tjBoxCode,
+      signalCheckedAt: winner.signalCheckedAt || loser.signalCheckedAt,
+      signalNote: winner.signalNote || loser.signalNote,
       portalPassword: winner.portalPassword || loser.portalPassword,
       paidUntilMonth: winner.paidUntilMonth || loser.paidUntilMonth,
       lastPaymentDate: winner.lastPaymentDate || loser.lastPaymentDate,
@@ -542,6 +546,8 @@ function mergeServerStates(
     collectors: unionStringArrayServer(baseDel.collectors, incDel.collectors),
     wifiAreas: unionStringArrayServer(baseDel.wifiAreas, incDel.wifiAreas),
     dishAreas: unionStringArrayServer(baseDel.dishAreas, incDel.dishAreas),
+    onlinePaymentRequests: unionStringArrayServer(baseDel.onlinePaymentRequests, incDel.onlinePaymentRequests),
+    serviceRequests: unionStringArrayServer(baseDel.serviceRequests, incDel.serviceRequests),
   };
 
   const wifi = mergeLedgerServer(base.wifi, incoming.wifi, deleted, baseTs, incomingTs, 'wifi');
@@ -577,6 +583,36 @@ function mergeServerStates(
   const basePasswords = (base.portalPasswords && typeof base.portalPasswords === 'object' ? base.portalPasswords : {}) as Record<string, unknown>;
   const incPasswords = (incoming.portalPasswords && typeof incoming.portalPasswords === 'object' ? incoming.portalPasswords : {}) as Record<string, unknown>;
 
+  const onlinePaymentRequests = mergeByIdServer(
+    base.onlinePaymentRequests,
+    incoming.onlinePaymentRequests,
+    deleted.onlinePaymentRequests || [],
+    preferIncoming,
+    (b, i) => {
+      if (b.status !== 'pending' && i.status === 'pending') return b;
+      if (i.status !== 'pending' && b.status === 'pending') return i;
+      return String(i.reviewedAt || i.submittedAt || '') >= String(b.reviewedAt || b.submittedAt || '') ? i : b;
+    }
+  );
+  const serviceRequests = mergeByIdServer(
+    base.serviceRequests,
+    incoming.serviceRequests,
+    deleted.serviceRequests || [],
+    preferIncoming,
+    (b, i) => {
+      if (b.status !== 'pending' && i.status === 'pending') return b;
+      if (i.status !== 'pending' && b.status === 'pending') return i;
+      return String(i.reviewedAt || i.submittedAt || '') >= String(b.reviewedAt || b.submittedAt || '') ? i : b;
+    }
+  );
+  const billingAutomationConfig = preferIncoming
+    ? incoming.billingAutomationConfig || base.billingAutomationConfig
+    : base.billingAutomationConfig || incoming.billingAutomationConfig;
+  const lastBackupAt =
+    String(incoming.lastBackupAt || '') >= String(base.lastBackupAt || '')
+      ? incoming.lastBackupAt || base.lastBackupAt
+      : base.lastBackupAt || incoming.lastBackupAt;
+
   const hasNonEmptyDeleted = Object.values(deleted).some((arr) => arr.length > 0);
 
   return {
@@ -589,6 +625,10 @@ function mergeServerStates(
     whatsAppConfig: (preferIncoming ? incoming.whatsAppConfig || base.whatsAppConfig : base.whatsAppConfig || incoming.whatsAppConfig) || {},
     inventory,
     inventoryLogs,
+    onlinePaymentRequests,
+    serviceRequests,
+    ...(billingAutomationConfig ? { billingAutomationConfig } : {}),
+    ...(lastBackupAt ? { lastBackupAt } : {}),
     ...((preferIncoming ? incoming.mikrotikConfig || base.mikrotikConfig : base.mikrotikConfig || incoming.mikrotikConfig)
       ? { mikrotikConfig: preferIncoming ? incoming.mikrotikConfig || base.mikrotikConfig : base.mikrotikConfig || incoming.mikrotikConfig }
       : {}),

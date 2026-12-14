@@ -28,6 +28,12 @@ import {
   BellRing,
   Package,
   Building2,
+  CreditCard,
+  CalendarClock,
+  Send,
+  Activity,
+  DatabaseBackup,
+  History,
 } from 'lucide-react';
 
 export type AppTab =
@@ -70,6 +76,14 @@ interface SidebarProps {
   onOpenInventoryModal?: () => void;
   onOpenMikrotikModal?: () => void;
   onOpenInstitutionalBill?: () => void;
+  pendingOnlineRequestsCount?: number;
+  lowStockCount?: number;
+  onOpenRequestsModal?: () => void;
+  onOpenStatementModal?: () => void;
+  onOpenBillingAutomationModal?: () => void;
+  onOpenBroadcastModal?: () => void;
+  onOpenFiberMonitorModal?: () => void;
+  onOpenDailyClosingBackupModal?: () => void;
   onLogout: () => void;
 }
 
@@ -114,6 +128,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenInventoryModal,
   onOpenMikrotikModal,
   onOpenInstitutionalBill,
+  pendingOnlineRequestsCount = 0,
+  lowStockCount = 0,
+  onOpenRequestsModal,
+  onOpenStatementModal,
+  onOpenBillingAutomationModal,
+  onOpenBroadcastModal,
+  onOpenFiberMonitorModal,
+  onOpenDailyClosingBackupModal,
   onLogout,
 }) => {
   const isAdmin = currentRole === 'admin';
@@ -269,6 +291,85 @@ export const Sidebar: React.FC<SidebarProps> = ({
         },
       });
     }
+    if (onOpenRequestsModal) {
+      toolItems.push({
+        id: 'online_requests',
+        label: 'Online Pay & Upgrades',
+        sub: 'TrxID ও প্যাকেজ আবেদন যাচাই',
+        icon: <CreditCard className="w-4 h-4" />,
+        active: false,
+        badge: pendingOnlineRequestsCount,
+        onClick: () => {
+          onOpenRequestsModal();
+          onCloseMobile();
+        },
+      });
+    }
+    if (onOpenStatementModal) {
+      toolItems.push({
+        id: 'client_statement',
+        label: 'Client Statement',
+        sub: '৬ মাস / ১২ মাস পেমেন্ট রিপোর্ট',
+        icon: <History className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenStatementModal();
+          onCloseMobile();
+        },
+      });
+    }
+    if (onOpenBillingAutomationModal) {
+      toolItems.push({
+        id: 'billing_cutoff',
+        label: 'Auto Cutoff Policy',
+        sub: 'বকেয়া অটো সংযোগ বিচ্ছিন্ন',
+        icon: <CalendarClock className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenBillingAutomationModal();
+          onCloseMobile();
+        },
+      });
+    }
+    if (onOpenBroadcastModal) {
+      toolItems.push({
+        id: 'bulk_broadcast',
+        label: 'Bulk WhatsApp',
+        sub: 'এলাকা/বকেয়া ভিত্তিক মেসেজ',
+        icon: <Send className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenBroadcastModal();
+          onCloseMobile();
+        },
+      });
+    }
+    if (onOpenFiberMonitorModal) {
+      toolItems.push({
+        id: 'fiber_monitor',
+        label: 'Fiber & OLT Signal',
+        sub: 'ONU Rx dBm ও TJ-Box ম্যাপ',
+        icon: <Activity className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenFiberMonitorModal();
+          onCloseMobile();
+        },
+      });
+    }
+    if (onOpenDailyClosingBackupModal) {
+      toolItems.push({
+        id: 'daily_closing_backup',
+        label: 'Closing & Backup',
+        sub: 'দৈনিক ক্যাশ + JSON ব্যাকআপ',
+        icon: <DatabaseBackup className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenDailyClosingBackupModal();
+          onCloseMobile();
+        },
+      });
+    }
     if (onOpenInventoryModal) {
       toolItems.push({
         id: 'inventory_stock',
@@ -276,6 +377,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         sub: 'ONU · রাউটার · তার স্টক',
         icon: <Package className="w-4 h-4" />,
         active: false,
+        badge: lowStockCount,
         onClick: () => {
           onOpenInventoryModal();
           onCloseMobile();
@@ -443,22 +545,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     });
   } else if (isTechnician) {
+    const techItems: NavItem[] = [
+      {
+        id: 'technician',
+        label: 'Service Complaints',
+        sub: 'অভিযোগ সমাধান প্যানেল',
+        icon: <Wrench className="w-4 h-4" />,
+        active: currentTab === 'technician',
+        badge: openComplaintsCount,
+        onClick: () => {
+          onSelectTab('technician');
+          onCloseMobile();
+        },
+      },
+    ];
+    if (onOpenFiberMonitorModal) {
+      techItems.push({
+        id: 'tech_fiber_monitor',
+        label: 'Fiber & OLT Signal',
+        sub: 'ONU Rx dBm ও TJ-Box ম্যাপ',
+        icon: <Activity className="w-4 h-4" />,
+        active: false,
+        onClick: () => {
+          onOpenFiberMonitorModal();
+          onCloseMobile();
+        },
+      });
+    }
     navGroups.push({
       title: 'টেকনিশিয়ান পোর্টাল',
-      items: [
-        {
-          id: 'technician',
-          label: 'Service Complaints',
-          sub: 'অভিযোগ সমাধান প্যানেল',
-          icon: <Wrench className="w-4 h-4" />,
-          active: currentTab === 'technician',
-          badge: openComplaintsCount,
-          onClick: () => {
-            onSelectTab('technician');
-            onCloseMobile();
-          },
-        },
-      ],
+      items: techItems,
     });
   } else if (isClient) {
     navGroups.push({
@@ -466,8 +582,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         {
           id: 'client_portal',
-          label: 'My Account & Support',
-          sub: 'বিল, রাউটার ও অভিযোগ',
+          label: 'Client Self-Service',
+          sub: 'বিল, রাউটার, FTP টিভি ও সাপোর্ট',
           icon: <Wifi className="w-4 h-4" />,
           active: currentTab === 'client_portal',
           onClick: () => {
@@ -483,7 +599,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside
       className={`w-72 lg:w-64 h-full flex flex-col justify-between text-white border-r select-none overflow-y-auto pb-safe ${
         isClientApp
-          ? 'bg-[#25104d] border-purple-900/60'
+          ? 'bg-[#091c3d] border-blue-950/70'
           : 'bg-[#0f2347] border-slate-800'
       }`}
     >

@@ -10,6 +10,7 @@ import {
   getSubAreasMap,
 } from '../utils/storage';
 import { ClientAvatar } from './ClientAvatar';
+import { formatClientAddress } from '../utils/institutionalBill';
 import {
   Search,
   Download,
@@ -29,6 +30,7 @@ import {
   Percent,
   MessageCircle,
   AlertTriangle,
+  History,
 } from 'lucide-react';
 
 interface ExcelSheetViewProps {
@@ -49,6 +51,7 @@ interface ExcelSheetViewProps {
   onViewDueCard?: (client: Client) => void;
   onEditClientDue?: (client: Client) => void;
   onClearAllDues?: () => void;
+  onViewStatement?: (client: Client) => void;
 }
 
 export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
@@ -69,6 +72,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   onViewDueCard,
   onEditClientDue,
   onClearAllDues,
+  onViewStatement,
 }) => {
   const isDish = businessLine === 'dish';
   const [search, setSearch] = useState('');
@@ -220,7 +224,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             `"${c.fatherName}"`,
             `"${c.mobile}"`,
             `"${c.area}"`,
-            `"${c.address.replace(/"/g, '""')}"`,
+            `"${formatClientAddress(c).replace(/"/g, '""')}"`,
             `"${c.packageSpeed}"`,
             c.monthlyFee,
             getClientDiscountAmount(c),
@@ -240,7 +244,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             `"${c.fatherName}"`,
             `"${c.mobile}"`,
             `"${c.area}"`,
-            `"${c.address.replace(/"/g, '""')}"`,
+            `"${formatClientAddress(c).replace(/"/g, '""')}"`,
             `"${c.subArea?.trim() || c.boxNo || ''}"`,
             `"${c.ipAddress}"`,
             `"${c.pppoeUsername}"`,
@@ -572,21 +576,10 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
               </div>
 
               <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
-                {(() => {
-                  const boxOrPara = client.subArea?.trim() || client.boxNo?.trim() || '';
-                  return isDish ? (
-                    <span>
-                      {client.area}
-                      {boxOrPara ? ` · ${boxOrPara}` : ''}
-                      {client.address && client.address !== client.area ? ` · ${client.address}` : ''}
-                    </span>
-                  ) : (
-                    <>
-                      <span>
-                        {client.area}
-                        {boxOrPara ? ` (${boxOrPara})` : ''}
-                      </span>
-                      <span>·</span>
+                <span>{formatClientAddress(client)}</span>
+                {!isDish && (
+                  <>
+                    <span>·</span>
                       <button
                         type="button"
                         onClick={() => onEditClient(client)}
@@ -595,9 +588,8 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                       >
                         {client.ipAddress}
                       </button>
-                    </>
-                  );
-                })()}
+                  </>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-xl p-2.5 text-center border border-slate-100 tabular-nums">
@@ -691,15 +683,29 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                   </button>
                 )}
               </div>
-              {totalDue > 0 && onViewDueCard && (
-                <button
-                  type="button"
-                  onClick={() => onViewDueCard(client)}
-                  className="w-full min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold cursor-pointer transition"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>বকেয়া কার্ড (WhatsApp পাঠান)</span>
-                </button>
+              {(onViewStatement || (client.status === 'active' && totalDue > 0 && onViewDueCard)) && (
+                <div className="flex flex-wrap gap-2">
+                  {onViewStatement && (
+                    <button
+                      type="button"
+                      onClick={() => onViewStatement(client)}
+                      className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer transition"
+                    >
+                      <History className="w-3.5 h-3.5 text-amber-300" />
+                      <span>পেমেন্ট স্টেটমেন্ট</span>
+                    </button>
+                  )}
+                  {client.status === 'active' && totalDue > 0 && onViewDueCard && (
+                    <button
+                      type="button"
+                      onClick={() => onViewDueCard(client)}
+                      className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold cursor-pointer transition"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>বকেয়া কার্ড</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           );
@@ -839,13 +845,22 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                       <div className="font-semibold text-slate-900">{client.area}</div>
                       {(() => {
                         const boxOrPara = client.subArea?.trim() || client.boxNo?.trim() || '';
-                        const subText = isDish
-                          ? boxOrPara ||
-                            (client.address && client.address !== client.area ? client.address : '')
-                          : boxOrPara;
-                        return subText ? (
-                          <span className="text-[10px] font-bold text-blue-700">{subText}</span>
-                        ) : null;
+                        const formattedAddr = formatClientAddress(client);
+                        return (
+                          <>
+                            {boxOrPara ? (
+                              <span className="text-[10px] font-bold text-blue-700 block">
+                                {boxOrPara}
+                              </span>
+                            ) : null}
+                            <span
+                              className="text-[10px] text-slate-500 max-w-[200px] truncate block"
+                              title={formattedAddr}
+                            >
+                              {formattedAddr}
+                            </span>
+                          </>
+                        );
                       })()}
                     </td>
                     {!isDish && (
@@ -960,7 +975,17 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                     )}
                     <td className="py-2.5 px-3 text-center sticky right-0 bg-white z-10 shadow-sm">
                       <div className="flex items-center justify-center gap-1.5">
-                        {totalDue > 0 && onViewDueCard && (
+                        {onViewStatement && (
+                          <button
+                            type="button"
+                            onClick={() => onViewStatement(client)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white cursor-pointer"
+                            title="গ্রাহকের পেমেন্ট স্টেটমেন্ট (৬ মাস / ১২ মাস / কাস্টম)"
+                          >
+                            <History className="w-3.5 h-3.5 text-amber-300" />
+                          </button>
+                        )}
+                        {client.status === 'active' && totalDue > 0 && onViewDueCard && (
                           <button
                             type="button"
                             onClick={() => onViewDueCard(client)}

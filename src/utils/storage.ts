@@ -1,8 +1,10 @@
 import {
   AppSyncState,
   AuthSession,
+  BillingAutomationConfig,
   BusinessLine,
   Client,
+  ClientServiceRequest,
   Collector,
   CollectorSettlement,
   CollectionRecord,
@@ -16,6 +18,7 @@ import {
   MikrotikConfig,
   MonthlySnapshot,
   NoticeTarget,
+  OnlinePaymentRequest,
   PortalNotice,
   PortalPasswords,
   RouterConfig,
@@ -66,6 +69,10 @@ const SHARED_STORAGE_KEYS = {
   AUTH_SESSION: 'scn_auth_session_v1',
   GAS_URL: 'scn_isp_gas_script_url',
   DELETED_IDS: 'scn_isp_deleted_ids_v1',
+  ONLINE_PAYMENT_REQUESTS: 'scn_isp_online_payment_requests_v1',
+  SERVICE_REQUESTS: 'scn_isp_service_requests_v1',
+  BILLING_AUTOMATION_CONFIG: 'scn_isp_billing_automation_v1',
+  LAST_BACKUP_AT: 'scn_isp_last_backup_at_v1',
 };
 
 type DeletedCategoryKey =
@@ -77,7 +84,9 @@ type DeletedCategoryKey =
   | 'inventory'
   | 'collectors'
   | 'wifiAreas'
-  | 'dishAreas';
+  | 'dishAreas'
+  | 'onlinePaymentRequests'
+  | 'serviceRequests';
 
 export type DeletedIdsStore = Partial<Record<DeletedCategoryKey, string[]>>;
 
@@ -693,6 +702,13 @@ export function recordCollection(
   }
 
   const client = { ...clients[clientIndex] };
+
+  if (client.status !== 'active') {
+    return {
+      success: false,
+      message: `${client.clientName}-এর সংযোগ বর্তমানে OFF রয়েছে। আগে লাইন ON করুন, তারপর বিল কালেকশন করা যাবে।`,
+    };
+  }
 
   const existing = getClientMonthlyCollection(client.id, data.month, business);
   if (existing) {
@@ -2164,6 +2180,7 @@ export function addInventoryItem(data: {
   category: InventoryCategory;
   unit: 'পিস' | 'মিটার' | 'রোল';
   totalQty: number;
+  minStock?: number;
   unitPrice: number;
   serialOrBrand?: string;
   notes?: string;
@@ -2172,6 +2189,7 @@ export function addInventoryItem(data: {
   const now = new Date().toISOString();
   const id = `INV-${Date.now().toString().slice(-6)}`;
   const qty = Math.max(0, Math.round(Number(data.totalQty) || 0));
+  const minStock = Math.max(0, Math.round(Number(data.minStock ?? 3) || 0));
   const newItem: InventoryItem = {
     id,
     name: data.name.trim(),
@@ -2179,6 +2197,7 @@ export function addInventoryItem(data: {
     unit: data.unit,
     totalQty: qty,
     usedQty: 0,
+    minStock,
     unitPrice: Math.max(0, Math.round(Number(data.unitPrice) || 0)),
     serialOrBrand: data.serialOrBrand?.trim() || undefined,
     notes: data.notes?.trim() || undefined,
@@ -2247,11 +2266,430 @@ export function adjustInventoryStock(data: {
   return { items, logs };
 }
 
+export function updateInventoryItemMinStock(itemId: string, minStock: number): InventoryItem[] {
+  const cleanMin = Math.max(0, Math.round(Number(minStock) || 0));
+  const now = new Date().toISOString();
+  const items = getInventory().map((i) =>
+    i.id === itemId ? { ...i, minStock: cleanMin, updatedAt: now } : i
+  );
+  saveInventory(items);
+  return items;
+}
+
+export function getLowStockInventoryItems(): InventoryItem[] {
+  return getInventory().filter((item) => {
+    const remaining = Math.max(0, item.totalQty - item.usedQty);
+    const threshold = item.minStock !== undefined ? item.minStock : 3;
+    return threshold > 0 && remaining <= threshold;
+  });
+}
+
 export function deleteInventoryItem(itemId: string): InventoryItem[] {
   const items = getInventory().filter((i) => i.id !== itemId);
   recordDeletedId('inventory', itemId);
   saveInventory(items);
   return items;
+}
+
+// ============== CLIENT FIBER / OLT SIGNAL MONITORING ==============
+export function updateClientSignalInfo(
+  clientId: string,
+  data: {
+    onuRxPower?: number | null;
+    tjBoxCode?: string;
+    oltPort?: string;
+    onuMac?: string;
+    signalNote?: string;
+  },
+  business: BusinessLine = 'wifi'
+): Client[] {
+  const nowIso = new Date().toISOString();
+  const nowTs = Date.now();
+  const updated = getClients(business).map((c) => {
+    if (c.id !== clientId) return c;
+    const rxVal =
+      data.onuRxPower === null || data.onuRxPower === undefined || Number.isNaN(Number(data.onuRxPower))
+        ? undefined
+        : Number(Number(data.onuRxPower).toFixed(2));
+    return {
+      ...c,
+      onuRxPower: rxVal,
+      tjBoxCode: data.tjBoxCode !== undefined ? data.tjBoxCode.trim() || undefined : c.tjBoxCode,
+      oltPort: data.oltPort !== undefined ? data.oltPort.trim() || undefined : c.oltPort,
+      onuMac: data.onuMac !== undefined ? data.onuMac.trim().toUpperCase() || undefined : c.onuMac,
+      signalNote: data.signalNote !== undefined ? data.signalNote.trim() || undefined : c.signalNote,
+      signalCheckedAt: nowIso,
+      updatedAt: nowTs,
+    };
+  });
+  saveClients(updated, business);
+  return updated;
+}
+
+// ============== ONLINE PAYMENT (bKash/Nagad/Rocket/Bank TrxID) ==============
+export function getOnlinePaymentRequests(): OnlinePaymentRequest[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.ONLINE_PAYMENT_REQUESTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveOnlinePaymentRequests(list: OnlinePaymentRequest[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.ONLINE_PAYMENT_REQUESTS, JSON.stringify(list));
+  markLocalMutation();
+}
+
+export function submitOnlinePaymentRequest(data: {
+  businessLine?: BusinessLine;
+  client: Client;
+  month: string;
+  amount: number;
+  method: 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
+  transactionId: string;
+  senderNumber: string;
+  notes?: string;
+}): { success: boolean; message: string; request?: OnlinePaymentRequest } {
+  if (data.client.status !== 'active') {
+    return {
+      success: false,
+      message: 'আপনার সংযোগটি বর্তমানে OFF রয়েছে। সংযোগ চালু করতে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+    };
+  }
+  const cleanAmount = Math.round(Number(data.amount) || 0);
+  const cleanTrx = data.transactionId.trim().toUpperCase();
+  const cleanSender = data.senderNumber.trim();
+  if (cleanAmount <= 0 || !cleanTrx || !cleanSender) {
+    return {
+      success: false,
+      message: 'টাকার পরিমাণ, সেন্ডার মোবাইল এবং Transaction ID (TrxID) সঠিকভাবে লিখুন।',
+    };
+  }
+  const existing = getOnlinePaymentRequests();
+  const duplicatePending = existing.find(
+    (r) => r.transactionId.toUpperCase() === cleanTrx && r.status !== 'rejected'
+  );
+  if (duplicatePending) {
+    return {
+      success: false,
+      message: `এই Transaction ID (${cleanTrx}) ইতিমধ্যে সাবমিট করা হয়েছে!`,
+    };
+  }
+  const reqItem: OnlinePaymentRequest = {
+    id: `ONL-${Date.now().toString().slice(-7)}-${Math.floor(10 + Math.random() * 89)}`,
+    businessLine: data.businessLine || data.client.businessLine || 'wifi',
+    clientId: data.client.id,
+    clientName: data.client.clientName,
+    pppoeUsername: data.client.pppoeUsername,
+    mobile: data.client.mobile,
+    area: data.client.area,
+    subArea: data.client.subArea,
+    month: data.month,
+    amount: cleanAmount,
+    method: data.method,
+    transactionId: cleanTrx,
+    senderNumber: cleanSender,
+    notes: data.notes?.trim() || undefined,
+    status: 'pending',
+    submittedAt: new Date().toISOString(),
+  };
+  saveOnlinePaymentRequests([reqItem, ...existing]);
+  return {
+    success: true,
+    message: 'আপনার অনলাইন পেমেন্ট তথ্য সফলভাবে জমা হয়েছে! অ্যাডমিন যাচাই করে অনুমোদন করবেন।',
+    request: reqItem,
+  };
+}
+
+export function reviewOnlinePaymentRequest(params: {
+  requestId: string;
+  decision: 'approved' | 'rejected';
+  reviewerName: string;
+  rejectionReason?: string;
+}): {
+  success: boolean;
+  message: string;
+  receipt?: CollectionRecord;
+  client?: Client;
+} {
+  const list = getOnlinePaymentRequests();
+  const target = list.find((r) => r.id === params.requestId);
+  if (!target) {
+    return { success: false, message: 'অনলাইন পেমেন্ট অনুরোধ পাওয়া যায়নি।' };
+  }
+  if (target.status !== 'pending') {
+    return { success: false, message: 'এই অনুরোধটি ইতিমধ্যে রিভিউ করা হয়েছে।' };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (params.decision === 'rejected') {
+    const updated = list.map((r) =>
+      r.id === params.requestId
+        ? {
+            ...r,
+            status: 'rejected' as const,
+            reviewedAt: nowIso,
+            reviewedBy: params.reviewerName,
+            rejectionReason: params.rejectionReason?.trim() || 'TrxID যাচাই হয়নি',
+          }
+        : r
+    );
+    saveOnlinePaymentRequests(updated);
+    return { success: true, message: 'অনলাইন পেমেন্ট অনুরোধ বাতিল করা হয়েছে।' };
+  }
+
+  const business = target.businessLine || 'wifi';
+  const clientsBefore = getClients(business);
+  const clientIdx = clientsBefore.findIndex((c) => c.id === target.clientId);
+  if (clientIdx === -1) {
+    return { success: false, message: 'গ্রাহক ডাটাবেসে পাওয়া যায়নি!' };
+  }
+
+  const mappedMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank' =
+    target.method === 'Rocket' ? 'Bank' : target.method;
+  const colRes = recordCollection(
+    {
+      clientId: target.clientId,
+      collectorId: 'ONLINE',
+      collectorName: `${params.reviewerName} (অনলাইন: ${target.method})`,
+      amount: target.amount,
+      month: target.month,
+      method: mappedMethod,
+      transactionId: `${target.method}: ${target.transactionId}`,
+      notes: `অনলাইন পেমেন্ট (${target.senderNumber})${target.notes ? ` • ${target.notes}` : ''}`,
+    },
+    business
+  );
+
+  if (!colRes.success || !colRes.receipt) {
+    return { success: false, message: colRes.message };
+  }
+
+  const updated = list.map((r) =>
+    r.id === params.requestId
+      ? {
+          ...r,
+          status: 'approved' as const,
+          reviewedAt: nowIso,
+          reviewedBy: params.reviewerName,
+          receiptId: colRes.receipt!.id,
+        }
+      : r
+  );
+  saveOnlinePaymentRequests(updated);
+
+  const updatedClient = getClients(business).find((c) => c.id === target.clientId);
+  return {
+    success: true,
+    message: `অনলাইন পেমেন্ট অনুমোদিত ও রিসিপ্ট ${colRes.receipt.id} তৈরি হয়েছে!`,
+    receipt: colRes.receipt,
+    client: updatedClient,
+  };
+}
+
+// ============== CLIENT PACKAGE UPGRADE / ROUTER ORDER REQUESTS ==============
+export function getServiceRequests(): ClientServiceRequest[] {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.SERVICE_REQUESTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveServiceRequests(list: ClientServiceRequest[]): void {
+  localStorage.setItem(SHARED_STORAGE_KEYS.SERVICE_REQUESTS, JSON.stringify(list));
+  markLocalMutation();
+}
+
+export function submitServiceRequest(data: {
+  client: Client;
+  requestType: 'package_change' | 'router_order';
+  requestedPackage?: string;
+  requestedFee?: number;
+  itemName?: string;
+  notes?: string;
+}): { success: boolean; message: string; request?: ClientServiceRequest } {
+  const item: ClientServiceRequest = {
+    id: `SRV-${Date.now().toString().slice(-7)}-${Math.floor(10 + Math.random() * 89)}`,
+    businessLine: data.client.businessLine || 'wifi',
+    clientId: data.client.id,
+    clientName: data.client.clientName,
+    pppoeUsername: data.client.pppoeUsername,
+    mobile: data.client.mobile,
+    area: data.client.area,
+    requestType: data.requestType,
+    currentPackage: data.client.packageSpeed,
+    requestedPackage: data.requestedPackage?.trim() || undefined,
+    requestedFee: data.requestedFee ? Math.round(Number(data.requestedFee)) : undefined,
+    itemName: data.itemName?.trim() || undefined,
+    notes: data.notes?.trim() || undefined,
+    status: 'pending',
+    submittedAt: new Date().toISOString(),
+  };
+  saveServiceRequests([item, ...getServiceRequests()]);
+  return {
+    success: true,
+    message:
+      data.requestType === 'package_change'
+        ? 'প্যাকেজ পরিবর্তনের অনুরোধ অ্যাডমিনের কাছে পাঠানো হয়েছে!'
+        : 'নতুন রাউটার/ডিভাইস অর্ডার অনুরোধ পাঠানো হয়েছে!',
+    request: item,
+  };
+}
+
+export function reviewServiceRequest(params: {
+  requestId: string;
+  decision: 'approved' | 'rejected';
+  reviewerName: string;
+  adminNote?: string;
+}): { success: boolean; message: string } {
+  const list = getServiceRequests();
+  const target = list.find((r) => r.id === params.requestId);
+  if (!target) return { success: false, message: 'অনুরোধ পাওয়া যায়নি।' };
+  if (target.status !== 'pending') return { success: false, message: 'ইতিমধ্যে প্রক্রিয়াকরণ হয়েছে।' };
+
+  const nowIso = new Date().toISOString();
+  if (params.decision === 'approved' && target.requestType === 'package_change' && target.requestedPackage) {
+    const business = target.businessLine || 'wifi';
+    const nextClients = getClients(business).map((c) => {
+      if (c.id !== target.clientId) return c;
+      const nextFee = target.requestedFee && target.requestedFee > 0 ? target.requestedFee : c.monthlyFee;
+      const discount = Math.min(c.monthlyDiscount || 0, nextFee);
+      return {
+        ...c,
+        packageSpeed: target.requestedPackage!,
+        monthlyFee: nextFee,
+        currentMonthBill: c.status === 'active' ? Math.max(0, nextFee - discount) : 0,
+        updatedAt: Date.now(),
+      };
+    });
+    saveClients(nextClients, business);
+  }
+
+  const nextList = list.map((r) =>
+    r.id === params.requestId
+      ? {
+          ...r,
+          status: params.decision,
+          reviewedAt: nowIso,
+          reviewedBy: params.reviewerName,
+          adminNote: params.adminNote?.trim() || undefined,
+        }
+      : r
+  );
+  saveServiceRequests(nextList);
+  return {
+    success: true,
+    message:
+      params.decision === 'approved'
+        ? 'অনুরোধ অনুমোদিত হয়েছে এবং গ্রাহকের তথ্য আপডেট করা হয়েছে!'
+        : 'অনুরোধ বাতিল করা হয়েছে।',
+  };
+}
+
+// ============== BILLING AUTOMATION CONFIG & OVERDUE CUTOFF ==============
+export const DEFAULT_BILLING_AUTOMATION_CONFIG: BillingAutomationConfig = {
+  enabled: false,
+  cutoffDay: 10,
+  autoMikrotikDisable: false,
+  autoReconnectOnPay: true,
+};
+
+export function getBillingAutomationConfig(): BillingAutomationConfig {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.BILLING_AUTOMATION_CONFIG);
+    if (!raw) return DEFAULT_BILLING_AUTOMATION_CONFIG;
+    return { ...DEFAULT_BILLING_AUTOMATION_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_BILLING_AUTOMATION_CONFIG;
+  }
+}
+
+export function saveBillingAutomationConfig(cfg: BillingAutomationConfig): BillingAutomationConfig {
+  const clean: BillingAutomationConfig = {
+    enabled: Boolean(cfg.enabled),
+    cutoffDay: Math.max(1, Math.min(28, Math.round(Number(cfg.cutoffDay) || 10))),
+    autoMikrotikDisable: Boolean(cfg.autoMikrotikDisable),
+    autoReconnectOnPay: Boolean(cfg.autoReconnectOnPay),
+    lastCutoffRunAt: cfg.lastCutoffRunAt,
+    lastCutoffCount: cfg.lastCutoffCount,
+    lastCutoffDetails: cfg.lastCutoffDetails,
+  };
+  localStorage.setItem(SHARED_STORAGE_KEYS.BILLING_AUTOMATION_CONFIG, JSON.stringify(clean));
+  markLocalMutation();
+  return clean;
+}
+
+export function getOverdueClientsForCutoff(
+  business: BusinessLine = 'wifi',
+  includePreviousDueOnly = false
+): { client: Client; totalDue: number; previousDue: number; currentDue: number }[] {
+  return getClients(business)
+    .filter((c) => c.status === 'active')
+    .map((c) => {
+      const due = getClientTotalDue(c);
+      const prevDue = Math.max(0, c.previousDue || 0);
+      const currDue = Math.max(0, due - prevDue);
+      return { client: c, totalDue: due, previousDue: prevDue, currentDue: currDue };
+    })
+    .filter((row) => (includePreviousDueOnly ? row.previousDue > 0 : row.totalDue > 0));
+}
+
+export function executeBillingCutoffForClients(
+  clientIds: string[],
+  reason = 'অটো কাটঅফ: মেয়াদোত্তীর্ণ বকেয়া বিল',
+  business: BusinessLine = 'wifi'
+): { updatedCount: number; affectedClients: Client[] } {
+  const idSet = new Set(clientIds);
+  if (idSet.size === 0) return { updatedCount: 0, affectedClients: [] };
+  const affected: Client[] = [];
+  const nowTs = Date.now();
+  const updated = getClients(business).map((c) => {
+    if (!idSet.has(c.id) || c.status !== 'active') return c;
+    const nextClient: Client = {
+      ...c,
+      status: 'inactive',
+      inactiveReason: reason,
+      currentMonthBill: 0,
+      updatedAt: nowTs,
+    };
+    affected.push(nextClient);
+    return nextClient;
+  });
+  if (affected.length > 0) {
+    saveClients(updated, business);
+    const cfg = getBillingAutomationConfig();
+    saveBillingAutomationConfig({
+      ...cfg,
+      lastCutoffRunAt: new Date().toISOString(),
+      lastCutoffCount: affected.length,
+      lastCutoffDetails: `${affected.length} জন গ্রাহক বকেয়ার কারণে OFF হয়েছে`,
+    });
+  }
+  return { updatedCount: affected.length, affectedClients: affected };
+}
+
+export function getLastBackupAt(): string {
+  try {
+    return localStorage.getItem(SHARED_STORAGE_KEYS.LAST_BACKUP_AT) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastBackupAt(iso: string): void {
+  try {
+    localStorage.setItem(SHARED_STORAGE_KEYS.LAST_BACKUP_AT, iso);
+    markLocalMutation();
+  } catch {
+    // ignore
+  }
 }
 
 // ============== OLT & UPSTREAM ISP MAC PORTAL CONFIG ==============
@@ -2356,6 +2794,10 @@ export function exportFullStateSnapshot(): AppSyncState {
     inventory: getInventory(),
     inventoryLogs: getInventoryLogs(),
     mikrotikConfig: getMikrotikConfig(),
+    onlinePaymentRequests: getOnlinePaymentRequests(),
+    serviceRequests: getServiceRequests(),
+    billingAutomationConfig: getBillingAutomationConfig(),
+    lastBackupAt: getLastBackupAt() || undefined,
     gasScriptUrl: (() => {
       try {
         return localStorage.getItem(SHARED_STORAGE_KEYS.GAS_URL) || '';
@@ -2381,6 +2823,8 @@ export function hasMeaningfulLocalData(): boolean {
   const hasComplaints = state.complaints.length > 0;
   const hasNotices = state.notices.length > 0;
   const hasInventory = (state.inventory?.length || 0) > 0;
+  const hasOnlinePay = (state.onlinePaymentRequests?.length || 0) > 0;
+  const hasSrvReq = (state.serviceRequests?.length || 0) > 0;
   const customPasswords =
     JSON.stringify(state.portalPasswords) !== JSON.stringify(DEFAULT_PORTAL_PASSWORDS);
   const customCollectors =
@@ -2394,6 +2838,8 @@ export function hasMeaningfulLocalData(): boolean {
     hasComplaints ||
     hasNotices ||
     hasInventory ||
+    hasOnlinePay ||
+    hasSrvReq ||
     customPasswords ||
     customCollectors
   );
@@ -2467,6 +2913,22 @@ export function applyRemoteStateSnapshot(state: Partial<AppSyncState>): void {
     if (Array.isArray(state.inventoryLogs)) saveInventoryLogs(state.inventoryLogs);
     if (state.mikrotikConfig && typeof state.mikrotikConfig === 'object') {
       saveMikrotikConfig(state.mikrotikConfig);
+    }
+    if (Array.isArray(state.onlinePaymentRequests)) {
+      saveOnlinePaymentRequests(state.onlinePaymentRequests);
+    }
+    if (Array.isArray(state.serviceRequests)) {
+      saveServiceRequests(state.serviceRequests);
+    }
+    if (state.billingAutomationConfig && typeof state.billingAutomationConfig === 'object') {
+      saveBillingAutomationConfig(state.billingAutomationConfig);
+    }
+    if (typeof state.lastBackupAt === 'string' && state.lastBackupAt) {
+      try {
+        localStorage.setItem(SHARED_STORAGE_KEYS.LAST_BACKUP_AT, state.lastBackupAt);
+      } catch {
+        // ignore
+      }
     }
     if (typeof state.gasScriptUrl === 'string' && state.gasScriptUrl.trim()) {
       try {

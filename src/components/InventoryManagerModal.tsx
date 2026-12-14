@@ -24,6 +24,7 @@ interface InventoryManagerModalProps {
     category: InventoryCategory;
     unit: 'পিস' | 'মিটার' | 'রোল';
     totalQty: number;
+    minStock?: number;
     unitPrice: number;
     serialOrBrand?: string;
     notes?: string;
@@ -36,6 +37,7 @@ interface InventoryManagerModalProps {
     clientName?: string;
     note?: string;
   }) => void;
+  onUpdateMinStock?: (itemId: string, minStock: number) => void;
   onDeleteItem: (itemId: string) => void;
   onClose: () => void;
 }
@@ -55,6 +57,7 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
   clients,
   onAddItem,
   onAdjustStock,
+  onUpdateMinStock,
   onDeleteItem,
   onClose,
 }) => {
@@ -62,6 +65,7 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
   const [category, setCategory] = useState<InventoryCategory>('ONU');
   const [unit, setUnit] = useState<'পিস' | 'মিটার' | 'রোল'>('পিস');
   const [totalQty, setTotalQty] = useState('');
+  const [minStock, setMinStock] = useState('3');
   const [unitPrice, setUnitPrice] = useState('');
   const [serialOrBrand, setSerialOrBrand] = useState('');
 
@@ -78,15 +82,22 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
     let availableUnits = 0;
     let issuedUnits = 0;
     let stockValue = 0;
-    let lowStockCount = 0;
+    const lowStockItems: InventoryItem[] = [];
     items.forEach((item) => {
       const avail = Math.max(0, item.totalQty - item.usedQty);
+      const threshold = item.minStock !== undefined ? item.minStock : 3;
       availableUnits += avail;
       issuedUnits += item.usedQty;
       stockValue += avail * item.unitPrice;
-      if (avail <= 3) lowStockCount++;
+      if (threshold > 0 && avail <= threshold) lowStockItems.push(item);
     });
-    return { availableUnits, issuedUnits, stockValue, lowStockCount };
+    return {
+      availableUnits,
+      issuedUnits,
+      stockValue,
+      lowStockCount: lowStockItems.length,
+      lowStockItems,
+    };
   }, [items]);
 
   const handleAddSubmit = (e: React.FormEvent) => {
@@ -97,11 +108,13 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
       category,
       unit,
       totalQty: Math.max(0, Number(totalQty) || 0),
+      minStock: Math.max(0, Number(minStock) || 0),
       unitPrice: Math.max(0, Number(unitPrice) || 0),
       serialOrBrand: serialOrBrand.trim() || undefined,
     });
     setName('');
     setTotalQty('');
+    setMinStock('3');
     setUnitPrice('');
     setSerialOrBrand('');
   };
@@ -178,6 +191,21 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
             </div>
           </div>
 
+          {summary.lowStockCount > 0 && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-extrabold">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  লো-স্টক সতর্কতা ({summary.lowStockCount}টি পণ্য):{' '}
+                  {summary.lowStockItems
+                    .map((i) => `${i.name} (${Math.max(0, i.totalQty - i.usedQty)} ${i.unit})`)
+                    .join(', ')}
+                </span>
+              </div>
+              <span className="text-[11px] font-bold text-rose-700">দ্রুত নতুন স্টক যোগ করুন</span>
+            </div>
+          )}
+
           {/* Add New Inventory Item */}
           <form
             onSubmit={handleAddSubmit}
@@ -230,14 +258,25 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
                 </select>
               </div>
             </div>
-            <div className="sm:col-span-2">
-              <label className="block font-semibold text-slate-700 mb-1">একক মূল্য (৳)</label>
+            <div className="sm:col-span-1">
+              <label className="block font-semibold text-slate-700 mb-1">অ্যালার্ট সীমা</label>
+              <input
+                type="number"
+                min={0}
+                value={minStock}
+                onChange={(e) => setMinStock(e.target.value)}
+                placeholder="3"
+                className="w-full min-h-[38px] bg-white border border-slate-300 rounded-lg px-2 font-bold tabular-nums"
+              />
+            </div>
+            <div className="sm:col-span-1">
+              <label className="block font-semibold text-slate-700 mb-1">মূল্য (৳)</label>
               <input
                 type="number"
                 value={unitPrice}
                 onChange={(e) => setUnitPrice(e.target.value)}
                 placeholder="৳0"
-                className="w-full min-h-[38px] bg-white border border-slate-300 rounded-lg px-2.5 font-bold tabular-nums"
+                className="w-full min-h-[38px] bg-white border border-slate-300 rounded-lg px-2 font-bold tabular-nums"
               />
             </div>
             <div className="sm:col-span-1">
@@ -359,6 +398,7 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
                     <th className="py-2.5 px-3 text-right">মোট</th>
                     <th className="py-2.5 px-3 text-right">ইস্যু</th>
                     <th className="py-2.5 px-3 text-right">মজুদ</th>
+                    <th className="py-2.5 px-3 text-right">অ্যালার্ট সীমা</th>
                     <th className="py-2.5 px-3 text-right">মূল্য</th>
                     <th className="py-2.5 px-3 text-right">অ্যাকশন</th>
                   </tr>
@@ -366,8 +406,10 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {items.map((item) => {
                     const avail = Math.max(0, item.totalQty - item.usedQty);
+                    const threshold = item.minStock !== undefined ? item.minStock : 3;
+                    const isLow = threshold > 0 && avail <= threshold;
                     return (
-                      <tr key={item.id} className="hover:bg-slate-50">
+                      <tr key={item.id} className={`hover:bg-slate-50 ${isLow ? 'bg-rose-50/40' : ''}`}>
                         <td className="py-2.5 px-3">
                           <div className="font-bold text-slate-900">{item.name}</div>
                           <div className="text-[11px] text-slate-500">
@@ -382,11 +424,27 @@ export const InventoryManagerModal: React.FC<InventoryManagerModalProps> = ({
                           {item.usedQty} {item.unit}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold">
-                          <span className={avail <= 3 ? 'text-rose-600' : 'text-emerald-700'}>
+                          <span className={isLow ? 'text-rose-600' : 'text-emerald-700'}>
                             {avail} {item.unit}
                           </span>
-                          {avail <= 3 && (
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 inline ml-1" />
+                          {isLow && (
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500 inline ml-1" />
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {onUpdateMinStock ? (
+                            <input
+                              type="number"
+                              min={0}
+                              value={threshold}
+                              onChange={(e) =>
+                                onUpdateMinStock(item.id, Math.max(0, Number(e.target.value) || 0))
+                              }
+                              className="w-14 text-right px-1.5 py-0.5 rounded border border-slate-200 bg-white font-bold text-slate-700"
+                              title="সর্বনিম্ন স্টক অ্যালার্ট সীমা"
+                            />
+                          ) : (
+                            <span className="text-slate-500">{threshold}</span>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right text-slate-700">

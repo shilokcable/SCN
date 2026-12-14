@@ -2,7 +2,9 @@ import { Client } from '../types/isp';
 import {
   getClientDiscountAmount,
   getEffectiveMonthlyBill,
+  getEffectiveMonthlyBillForMonth,
   getClientTotalDue,
+  isClientCoveredByPaidUntil,
 } from './storage';
 import {
   formatSerialToMonth,
@@ -29,9 +31,100 @@ export interface InstitutionalBillBreakdown {
   totalPayable: number;
 }
 
+export const STANDARD_ADDRESS_PREFIX_BN = 'শিলক';
+export const STANDARD_ADDRESS_SUFFIX_BN = 'উপজেলাঃ রাঙ্গুনিয়া, জেলাঃ চট্টগ্রাম।';
+
+function isBoilerplateAddressSegment(segment: string): boolean {
+  const s = segment.normalize('NFC').trim().toLowerCase();
+  if (!s || s === '-') return true;
+  if (s === 'শিলক' || s === 'shilok' || s === 'shilok main') return true;
+  if (
+    s.includes('উপজেলা') ||
+    s.includes('রাঙ্গুনিয়া') ||
+    s.includes('রাঙ্গুনিয়া') ||
+    s.includes('rangunia') ||
+    s.includes('ranguniya') ||
+    s.includes('জেলা') ||
+    s.includes('চট্টগ্রাম') ||
+    s.includes('chattogram') ||
+    s.includes('chattagram') ||
+    s.includes('chittagong')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Formats a standardized, deduplicated client address:
+ * শিলক, <Main Area> (<Sub Area>), [extra detail if any], উপজেলাঃ রাঙ্গুনিয়া, জেলাঃ চট্টগ্রাম।
+ */
+export function formatClientAddress(client?: Partial<Client> | null): string {
+  if (!client) {
+    return `${STANDARD_ADDRESS_PREFIX_BN}, ${STANDARD_ADDRESS_SUFFIX_BN}`;
+  }
+
+  const cleanVal = (v?: string) => {
+    const t = (v || '').normalize('NFC').trim();
+    return t && t !== '-' ? t : '';
+  };
+
+  const mainArea = cleanVal(client.area);
+  let subArea = cleanVal(client.subArea) || cleanVal(client.boxNo);
+
+  if (mainArea && subArea && mainArea.toLowerCase().includes(`(${subArea.toLowerCase()})`)) {
+    subArea = '';
+  }
+  if (mainArea && subArea && mainArea.toLowerCase() === subArea.toLowerCase()) {
+    subArea = '';
+  }
+
+  const isMainLiterallyShilok =
+    mainArea.toLowerCase() === 'শিলক' || mainArea.toLowerCase() === 'shilok';
+
+  const rawAddr = cleanVal(client.address);
+  const rawFragments = rawAddr
+    ? rawAddr
+        .split(/[,·|\n]+/)
+        .map((p) => p.normalize('NFC').trim())
+        .filter(Boolean)
+    : [];
+
+  const mainLower = mainArea.toLowerCase();
+  const subLower = subArea.toLowerCase();
+  const mainWithSubLower = mainArea && subArea ? `${mainArea} (${subArea})`.toLowerCase() : '';
+
+  const extraDetails: string[] = [];
+  rawFragments.forEach((frag) => {
+    const fLower = frag.toLowerCase();
+    const fWithoutParens = fLower.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (isBoilerplateAddressSegment(frag)) return;
+    if (mainLower && (fLower === mainLower || mainLower.includes(fLower) || fWithoutParens === mainLower)) return;
+    if (subLower && (fLower === subLower || subLower.includes(fLower) || fWithoutParens === subLower)) return;
+    if (mainWithSubLower && fLower === mainWithSubLower) return;
+    if (!extraDetails.some((e) => e.toLowerCase() === fLower)) {
+      extraDetails.push(frag);
+    }
+  });
+
+  let headPart = STANDARD_ADDRESS_PREFIX_BN;
+  if (isMainLiterallyShilok) {
+    headPart = subArea ? `${STANDARD_ADDRESS_PREFIX_BN} (${subArea})` : STANDARD_ADDRESS_PREFIX_BN;
+  } else if (mainArea) {
+    const areaWithSub = subArea ? `${mainArea} (${subArea})` : mainArea;
+    headPart = `${STANDARD_ADDRESS_PREFIX_BN}, ${areaWithSub}`;
+  } else if (subArea) {
+    headPart = `${STANDARD_ADDRESS_PREFIX_BN}, (${subArea})`;
+  }
+
+  return [headPart, ...extraDetails, STANDARD_ADDRESS_SUFFIX_BN].join(', ');
+}
+
 /**
  * Splits a client's carried-forward previousDue into exact Bengali month names
  * working backwards from `currentMonth`, ordered oldest -> newest.
+ * Uses the client's net monthly rate even if status is currently inactive so
+ * disconnected clients with arrears still display exact unpaid month names.
  */
 export function getUnpaidPreviousMonthDetails(
   client: Client,
@@ -40,7 +133,12 @@ export function getUnpaidPreviousMonthDetails(
   const previousDue = Math.max(0, Math.round(client.previousDue || 0));
   if (previousDue <= 0) return [];
 
-  const netMonthly = getEffectiveMonthlyBill(client);
+  const activeNet = getEffectiveMonthlyBill(client);
+  const baseNet = Math.max(
+    0,
+    Math.round((client.monthlyFee || 0) - getClientDiscountAmount(client))
+  );
+  const netMonthly = activeNet > 0 ? activeNet : baseNet;
   const currentSerial = parseMonthToSerial(currentMonth);
 
   if (netMonthly <= 0 || currentSerial === null) {
@@ -92,10 +190,29 @@ export function computeInstitutionalBillBreakdown(
 ): InstitutionalBillBreakdown {
   const isDish = client.businessLine === 'dish';
   const previousDue = Math.max(0, Math.round(client.previousDue || 0));
-  const packageFee = client.status === 'active' ? Math.max(0, Math.round(client.monthlyFee || 0)) : 0;
+  const coveredByPaidUntil =
+    isClientCoveredByPaidUntil(client, currentMonth) && (client.paidThisMonth || 0) === 0;
+  const effectiveMonthlyForMonth = Math.max(
+    0,
+    Math.round(getEffectiveMonthlyBillForMonth(client, currentMonth))
+  );
+
+  const rawPackageFee =
+    client.status === 'active' && !coveredByPaidUntil
+      ? Math.max(0, Math.round(client.monthlyFee || 0))
+      : 0;
   const discountApplied =
-    client.status === 'active' ? Math.max(0, Math.round(getClientDiscountAmount(client))) : 0;
-  const netMonthlyBill = Math.max(0, packageFee - discountApplied);
+    client.status === 'active' && !coveredByPaidUntil
+      ? Math.max(0, Math.round(getClientDiscountAmount(client)))
+      : 0;
+  const baseNetAfterDiscount = Math.max(0, rawPackageFee - discountApplied);
+  const exemptReduction =
+    client.billingExemptMonth === currentMonth
+      ? Math.max(0, baseNetAfterDiscount - effectiveMonthlyForMonth)
+      : 0;
+
+  const packageFee = rawPackageFee;
+  const netMonthlyBill = effectiveMonthlyForMonth;
   const creditsApplied = Math.max(
     0,
     Math.round((client.paidThisMonth || 0) + Math.max(0, client.advanceBalance || 0))
@@ -125,16 +242,18 @@ export function computeInstitutionalBillBreakdown(
     id: `current-${currentMonth}`,
     monthLabel: currentMonth,
     description:
-      client.status === 'active'
-        ? isDish
-          ? `চলতি মাসের ডিশ কেবল সেবা (${client.packageSpeed || 'Dish TV'})`
-          : `চলতি মাসের ব্রডব্যান্ড ইন্টারনেট (${client.packageSpeed || 'Broadband'})`
-        : 'চলতি মাস (সংযোগ সাময়িক বন্ধ)',
+      client.status !== 'active'
+        ? 'চলতি মাস (সংযোগ সাময়িক বন্ধ)'
+        : coveredByPaidUntil
+        ? `চলতি মাস (${client.paidUntilMonth} পর্যন্ত পূর্বে পরিশোধিত)`
+        : isDish
+        ? `চলতি মাসের ডিশ কেবল সেবা (${client.packageSpeed || 'Dish TV'})`
+        : `চলতি মাসের ব্রডব্যান্ড ইন্টারনেট (${client.packageSpeed || 'Broadband'})`,
     amount: packageFee,
     kind: 'current',
   });
 
-  if (client.status === 'active' && packageFee > 0 && (client.paidThisMonth || 0) < netMonthlyBill) {
+  if (effectiveMonthlyForMonth > 0 && (client.paidThisMonth || 0) < effectiveMonthlyForMonth) {
     dueMonthNames.push(`${currentMonth} (চলতি)`);
   }
 
@@ -145,6 +264,16 @@ export function computeInstitutionalBillBreakdown(
       description: 'প্রাতিষ্ঠানিক / মাসিক বিশেষ ছাড় (Discount)',
       amount: -discountApplied,
       kind: 'discount',
+    });
+  }
+
+  if (exemptReduction > 0) {
+    items.push({
+      id: 'exempt-monthly',
+      monthLabel: currentMonth,
+      description: 'বিল মওকুফ / সমন্বয় (Exempted)',
+      amount: -exemptReduction,
+      kind: 'credit',
     });
   }
 

@@ -28,6 +28,7 @@ import {
   compareMonths,
   getDishCollectionMonthBn,
 } from '../utils/months';
+import { formatClientAddress } from '../utils/institutionalBill';
 import { NoticeBanner } from './NoticeBanner';
 import {
   Search,
@@ -365,6 +366,13 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
   }, [clients, selectedArea, currentMonth, businessLine, collections]);
 
   const openCollectSheet = (client: Client) => {
+    if (client.status !== 'active') {
+      setFeedbackMsg({
+        type: 'error',
+        text: `${client.clientName}-এর সংযোগ বর্তমানে OFF রয়েছে — পেমেন্ট অপশন বন্ধ রাখা হয়েছে।`,
+      });
+      return;
+    }
     setFeedbackMsg(null);
     const totalDue = getClientTotalDue(client, currentMonth);
     const netMonthly = getEffectiveMonthlyBill(client);
@@ -907,7 +915,7 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
                         <h3 className="text-base sm:text-lg font-black text-slate-900 leading-snug break-words">
                           {client.clientName}
                         </h3>
-                        {isDish && client.fatherName && client.fatherName !== '-' && (
+                        {client.fatherName && client.fatherName !== '-' && (
                           <div className="text-xs font-semibold text-slate-700">
                             পিতা/স্বামী: {client.fatherName}
                           </div>
@@ -919,16 +927,7 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
                               : client.id}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>
-                            {client.area}
-                            {client.subArea ? ` (${client.subArea})` : ''}
-                          </span>
-                          {client.address && client.address !== client.area && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{client.address}</span>
-                            </>
-                          )}
+                          <span>{formatClientAddress(client)}</span>
                         </div>
                         {(isTwoPlusDue || client.status !== 'active' || disc > 0) && (
                           <div className="text-xs font-bold flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
@@ -970,6 +969,15 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
                                   ? 'মওকুফ'
                                   : 'অগ্রিম'}
                               </span>
+                            </div>
+                          </div>
+                        ) : client.status !== 'active' ? (
+                          <div>
+                            <div className="text-lg sm:text-xl font-black text-slate-500 leading-none">
+                              {totalDue > 0 ? `৳${totalDue}` : 'OFF'}
+                            </div>
+                            <div className="text-[11px] font-bold text-rose-600 mt-1">
+                              সংযোগ OFF
                             </div>
                           </div>
                         ) : (
@@ -1025,6 +1033,24 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
                               </button>
                             )}
                         </div>
+                      </div>
+                    ) : client.status !== 'active' ? (
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-rose-700">
+                          সংযোগ OFF থাকায় পেমেন্ট অপশন বন্ধ
+                        </span>
+
+                        {hasMobile && (
+                          <a
+                            href={`tel:${client.mobile}`}
+                            title={`কল করুন: ${client.mobile}`}
+                            aria-label={`কল করুন: ${client.mobile}`}
+                            className="min-h-[42px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#0b3b8c] font-bold text-xs inline-flex items-center justify-center gap-1.5 shrink-0"
+                          >
+                            <Phone className="w-4 h-4 shrink-0" />
+                            <span>কল</span>
+                          </a>
+                        )}
                       </div>
                     ) : (
                       <div className="pt-2.5 border-t border-slate-100 flex items-center gap-2">

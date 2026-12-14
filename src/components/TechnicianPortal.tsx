@@ -13,16 +13,19 @@ import {
   PlayCircle,
   CheckCheck,
   Search,
+  Activity,
 } from 'lucide-react';
 
 interface TechnicianPortalProps {
   complaints: Complaint[];
   onUpdateStatus: (complaintId: string, status: ComplaintStatus, resolutionNote?: string) => void;
+  onOpenFiberMonitor?: () => void;
 }
 
 export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
   complaints,
   onUpdateStatus,
+  onOpenFiberMonitor,
 }) => {
   const [businessFilter, setBusinessFilter] = useState<'all' | BusinessLine>('all');
   const [statusFilter, setStatusFilter] = useState<'active' | 'all' | 'solved'>('active');
@@ -72,16 +75,28 @@ export const TechnicianPortal: React.FC<TechnicianPortalProps> = ({
     <div className="max-w-7xl mx-auto p-3 sm:p-5 space-y-4 sm:space-y-5">
       {/* Technician Hero Banner */}
       <div className="bg-gradient-to-r from-[#061d4a] via-[#0b3b8c] to-[#082d6f] text-white rounded-3xl p-4 sm:p-6 shadow-lg border border-blue-800/60">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-amber-400 text-[#092b6b] flex items-center justify-center shadow shrink-0">
-            <Wrench className="w-6 h-6 sm:w-7 sm:h-7" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-amber-400 text-[#092b6b] flex items-center justify-center shadow shrink-0">
+              <Wrench className="w-6 h-6 sm:w-7 sm:h-7" />
+            </div>
+            <div>
+              <h1 className="text-lg sm:text-2xl font-black">Technician Service Portal</h1>
+              <p className="text-xs text-sky-100 mt-0.5">
+                Admin, Collector ও Client-এর সব অভিযোগ হাইলাইট আকারে দেখুন। সমাধান শেষে Solve Success চাপুন।
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-lg sm:text-2xl font-black">Technician Service Portal</h1>
-            <p className="text-xs text-sky-100 mt-0.5">
-              Admin, Collector ও Client-এর সব অভিযোগ হাইলাইট আকারে দেখুন। সমাধান শেষে Solve Success চাপুন।
-            </p>
-          </div>
+          {onOpenFiberMonitor && (
+            <button
+              type="button"
+              onClick={onOpenFiberMonitor}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#092b6b] text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
+            >
+              <Activity className="w-4 h-4" />
+              <span>ফাইবার / TJ-Box ও OLT সিগন্যাল</span>
+            </button>
+          )}
         </div>
 
         {/* KPI Counters */}

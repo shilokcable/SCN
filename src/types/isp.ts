@@ -30,6 +30,8 @@ export interface Client {
   status: ClientStatus;
   inactiveReason?: string;
   connectionDate: string;
+  connectionTime?: string; // HH:mm 24h local time e.g. "14:18"
+  connectedAt?: string; // ISO timestamp when client was first connected/created
   ipAddress: string;
   pppoeUsername: string; // For Dish: Set-Top Box / Card ID or Line Code
   clientName: string;
@@ -40,6 +42,10 @@ export interface Client {
   boxNo: string;
   onuMac?: string;
   oltPort?: string;
+  onuRxPower?: number;
+  tjBoxCode?: string;
+  signalCheckedAt?: string;
+  signalNote?: string;
   mobile: string;
   packageSpeed: string;
   monthlyFee: number;
@@ -248,10 +254,65 @@ export interface InventoryItem {
   unit: 'পিস' | 'মিটার' | 'রোল';
   totalQty: number;
   usedQty: number;
+  minStock?: number;
   unitPrice: number;
   serialOrBrand?: string;
   notes?: string;
   updatedAt: string;
+}
+
+export interface BillingAutomationConfig {
+  enabled: boolean;
+  cutoffDay: number;
+  autoMikrotikDisable: boolean;
+  autoReconnectOnPay: boolean;
+  lastCutoffRunAt?: string;
+  lastCutoffCount?: number;
+  lastCutoffDetails?: string;
+}
+
+export interface OnlinePaymentRequest {
+  id: string;
+  businessLine: BusinessLine;
+  clientId: string;
+  clientName: string;
+  pppoeUsername: string;
+  mobile: string;
+  area: string;
+  subArea?: string;
+  month: string;
+  amount: number;
+  method: 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
+  transactionId: string;
+  senderNumber: string;
+  notes?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectionReason?: string;
+  receiptId?: string;
+}
+
+export interface ClientServiceRequest {
+  id: string;
+  businessLine: BusinessLine;
+  clientId: string;
+  clientName: string;
+  pppoeUsername: string;
+  mobile: string;
+  area: string;
+  requestType: 'package_change' | 'router_order';
+  currentPackage?: string;
+  requestedPackage?: string;
+  requestedFee?: number;
+  itemName?: string;
+  notes?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  adminNote?: string;
 }
 
 export interface InventoryLog {
@@ -306,6 +367,10 @@ export interface AppSyncState {
   inventory?: InventoryItem[];
   inventoryLogs?: InventoryLog[];
   mikrotikConfig?: MikrotikConfig;
+  onlinePaymentRequests?: OnlinePaymentRequest[];
+  serviceRequests?: ClientServiceRequest[];
+  billingAutomationConfig?: BillingAutomationConfig;
+  lastBackupAt?: string;
   gasScriptUrl?: string;
   initialDuesClearedV1?: boolean;
   clientUpdatedAt?: number;
@@ -319,6 +384,8 @@ export interface AppSyncState {
     collectors?: string[];
     wifiAreas?: string[];
     dishAreas?: string[];
+    onlinePaymentRequests?: string[];
+    serviceRequests?: string[];
   };
 }
 

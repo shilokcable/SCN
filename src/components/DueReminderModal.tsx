@@ -12,6 +12,7 @@ import {
   sendWhatsAppDueCardViaServer,
   shareOrOpenWhatsAppWithDueCard,
 } from '../utils/receiptImage';
+import { formatClientAddress } from '../utils/institutionalBill';
 import {
   BellRing,
   Check,
@@ -51,7 +52,7 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
   const [sendingClientId, setSendingClientId] = useState<string | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [template, setTemplate] = useState<string>(
-    'সম্মানিত {name} (ID: {id}), আপনার {service} সংযোগের {month} মাসের বিল বাবদ মোট ৳{due} বকেয়া রয়েছে। সংযোগ সচল রাখতে দ্রুত বিল পরিশোধ করার অনুরোধ রইল। ধন্যবাদ — SCN ({office})'
+    'সম্মানিত {name}{fatherLine} (ID: {id}, ঠিকানা: {address}), আপনার {service} সংযোগের {month} মাসের বিল বাবদ মোট ৳{due} বকেয়া রয়েছে। সংযোগ সচল রাখতে দ্রুত বিল পরিশোধ করার অনুরোধ রইল। ধন্যবাদ — SCN ({office})'
   );
 
   const isDish = businessLine === 'dish';
@@ -60,7 +61,7 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
   const dueClients = useMemo(
     () =>
       clients
-        .filter((c) => getClientTotalDue(c, currentMonth) > 0)
+        .filter((c) => c.status === 'active' && getClientTotalDue(c, currentMonth) > 0)
         .sort((a, b) => getClientTotalDue(b, currentMonth) - getClientTotalDue(a, currentMonth)),
     [clients, currentMonth]
   );
@@ -90,8 +91,14 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
 
   const buildMessage = (c: Client) => {
     const due = getClientTotalDue(c, currentMonth);
+    const father = c.fatherName && c.fatherName.trim() !== '-' ? c.fatherName.trim() : '';
+    const fatherLine = father ? ` (পিতা: ${father})` : '';
+    const address = formatClientAddress(c);
     return template
       .replace(/\{name\}/g, c.clientName)
+      .replace(/\{father\}/g, father || '—')
+      .replace(/\{fatherLine\}/g, fatherLine)
+      .replace(/\{address\}/g, address)
       .replace(/\{id\}/g, c.id)
       .replace(/\{pppoe\}/g, c.pppoeUsername)
       .replace(/\{month\}/g, currentMonth)
@@ -263,7 +270,7 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-500 tabular-nums">
-                        <span className="font-mono">{c.id}</span> · {c.area} · {c.mobile}
+                        <span className="font-mono">{c.id}</span> · {formatClientAddress(c)} · {c.mobile}
                       </div>
                     </div>
 

@@ -9,6 +9,8 @@ import {
 } from '../utils/storage';
 import { SCNLogo } from './SCNLogo';
 import { ClientAvatar } from './ClientAvatar';
+import { formatConnectionDateTimeBn } from '../utils/receiptImage';
+import { formatClientAddress } from '../utils/institutionalBill';
 import {
   X,
   ExternalLink,
@@ -22,6 +24,9 @@ import {
   Check,
   AlertTriangle,
   Ban,
+  MessageCircle,
+  Clock,
+  FileText,
 } from 'lucide-react';
 
 interface ClientKycModalProps {
@@ -29,6 +34,8 @@ interface ClientKycModalProps {
   collectors?: Collector[];
   onClose: () => void;
   onEdit?: () => void;
+  onSendWelcomeCard?: (client: Client) => void;
+  onViewStatement?: (client: Client) => void;
 }
 
 export const ClientKycModal: React.FC<ClientKycModalProps> = ({
@@ -36,6 +43,8 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
   collectors = [],
   onClose,
   onEdit,
+  onSendWelcomeCard,
+  onViewStatement,
 }) => {
   const [showRouterPass, setShowRouterPass] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -76,12 +85,34 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+            {onViewStatement && (
+              <button
+                type="button"
+                onClick={() => onViewStatement(client)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                title="পেমেন্ট স্টেটমেন্ট দেখুন ও প্রিন্ট করুন"
+              >
+                <FileText className="w-3.5 h-3.5 text-amber-300" />
+                <span>স্টেটমেন্ট</span>
+              </button>
+            )}
+            {onSendWelcomeCard && (
+              <button
+                type="button"
+                onClick={() => onSendWelcomeCard(client)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-[#052e16] text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                title="নতুন সংযোগের স্বাগতম মেসেজ ও Client App QR কার্ড WhatsApp-এ পাঠান"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>স্বাগতম ও App QR</span>
+              </button>
+            )}
             {onEdit && (
               <button
                 type="button"
                 onClick={onEdit}
-                className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#092b6b] text-xs font-extrabold cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#092b6b] text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
               >
                 তথ্য এডিট
               </button>
@@ -136,9 +167,11 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
                 </a>
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3 h-3 text-blue-600" />
-                  {client.address && client.address !== client.area
-                    ? `${client.area} · ${client.address}`
-                    : client.area || client.address}
+                  {formatClientAddress(client)}
+                </span>
+                <span className="flex items-center gap-1 text-emerald-800 font-semibold tabular-nums">
+                  <Clock className="w-3 h-3 text-emerald-600" />
+                  সংযোগ: {formatConnectionDateTimeBn(client).combinedBn}
                 </span>
               </div>
             </div>
@@ -165,10 +198,9 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
               </div>
               <div className="p-3 bg-[#f8fbff] rounded-xl border border-purple-200">
                 <span className="text-[10px] text-slate-500 block">এলাকা ও ঠিকানা</span>
-                <span className="font-bold text-slate-900 text-xs mt-0.5 block">{client.area || '—'}</span>
-                {client.address && client.address !== client.area && (
-                  <span className="text-[11px] text-slate-600 block">{client.address}</span>
-                )}
+                <span className="font-bold text-slate-900 text-xs mt-0.5 block">
+                  {formatClientAddress(client)}
+                </span>
               </div>
               <div className="p-3 bg-[#f8fbff] rounded-xl border border-purple-200">
                 <span className="text-[10px] text-slate-500 block">ডিশ প্যাকেজ</span>

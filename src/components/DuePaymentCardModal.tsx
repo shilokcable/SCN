@@ -15,6 +15,7 @@ import {
   resolveClientWhatsAppNumber,
   GeneratedReceiptImage,
 } from '../utils/receiptImage';
+import { formatClientAddress } from '../utils/institutionalBill';
 import { SCNLogo } from './SCNLogo';
 import {
   Printer,
@@ -424,12 +425,15 @@ export const DuePaymentCardModal: React.FC<DuePaymentCardModalProps> = ({
                   <span className="col-span-8 font-bold text-slate-900">: {client.clientName}</span>
                 </div>
                 <div className="grid grid-cols-12">
+                  <span className="col-span-4 font-bold text-[#092b6b]">Father's Name</span>
+                  <span className="col-span-8 font-medium text-slate-800">
+                    : {client.fatherName && client.fatherName !== '-' ? client.fatherName : '—'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-12">
                   <span className="col-span-4 font-bold text-[#092b6b]">Address / Area</span>
                   <span className="col-span-8 font-medium text-slate-800">
-                    : {client.area}
-                    {client.subArea?.trim() || client.boxNo?.trim()
-                      ? ` (${client.subArea?.trim() || client.boxNo?.trim()})`
-                      : ''}
+                    : {formatClientAddress(client)}
                   </span>
                 </div>
                 <div className="grid grid-cols-12">

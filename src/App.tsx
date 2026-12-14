@@ -3,6 +3,7 @@ import {
   AppSyncState,
   BusinessLine,
   Client,
+  ClientServiceRequest,
   Collector,
   CollectorSettlement,
   CollectionRecord,
@@ -16,6 +17,7 @@ import {
   MikrotikConfig,
   MonthlySnapshot,
   NoticeTarget,
+  OnlinePaymentRequest,
   PortalNotice,
   PortalPasswords,
   UserRole,
@@ -81,9 +83,16 @@ import {
   getInventoryLogs,
   addInventoryItem,
   adjustInventoryStock,
+  updateInventoryItemMinStock,
   deleteInventoryItem,
   getMikrotikConfig,
   saveMikrotikConfig,
+  getOnlinePaymentRequests,
+  submitOnlinePaymentRequest,
+  reviewOnlinePaymentRequest,
+  getServiceRequests,
+  submitServiceRequest,
+  reviewServiceRequest,
   applyRemoteStateSnapshot,
   exportFullStateSnapshot,
   getLastLocalMutationAt,
@@ -158,7 +167,14 @@ import { DueReminderModal } from './components/DueReminderModal';
 import { InventoryManagerModal } from './components/InventoryManagerModal';
 import { MikrotikSyncModal } from './components/MikrotikSyncModal';
 import { InstitutionalBillModal } from './components/InstitutionalBillModal';
+import { WelcomeClientModal } from './components/WelcomeClientModal';
 import { DishOffReasonModal } from './components/DishOffReasonModal';
+import { ClientStatementModal } from './components/ClientStatementModal';
+import { PaymentAndServiceRequestsModal } from './components/PaymentAndServiceRequestsModal';
+import { BillingAutomationModal } from './components/BillingAutomationModal';
+import { BulkBroadcastModal } from './components/BulkBroadcastModal';
+import { FiberOltMonitorModal } from './components/FiberOltMonitorModal';
+import { DailyClosingBackupModal } from './components/DailyClosingBackupModal';
 import { NoticeBanner } from './components/NoticeBanner';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -166,14 +182,16 @@ import { CheckCircle2, Phone, Wifi } from 'lucide-react';
 
 export default function App() {
   ensureCleanSlateOnce();
-  const initialSession = getAuthSession();
-  const initialBusinessLine: BusinessLine = initialSession?.businessLine || 'wifi';
-  const initialCollectors = getCollectors();
-
   const isClientApp =
     typeof window !== 'undefined' &&
     (window.location.pathname.startsWith('/client') ||
       new URLSearchParams(window.location.search).get('app') === 'client');
+  const initialSession = getAuthSession();
+  const initialBusinessLine: BusinessLine =
+    isClientApp || initialSession?.currentRole === 'client'
+      ? 'wifi'
+      : initialSession?.businessLine || 'wifi';
+  const initialCollectors = getCollectors();
   // Auth & Business Line states (persisted across refresh)
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
     Boolean(initialSession?.isAuthenticated)
@@ -244,6 +262,12 @@ export default function App() {
   const [portalPasswords, setPortalPasswords] = useState<PortalPasswords>(() =>
     getPortalPasswords()
   );
+  const [onlinePaymentRequests, setOnlinePaymentRequests] = useState<OnlinePaymentRequest[]>(() =>
+    getOnlinePaymentRequests()
+  );
+  const [serviceRequests, setServiceRequests] = useState<ClientServiceRequest[]>(() =>
+    getServiceRequests()
+  );
 
   // Modals
   const [receiptModalData, setReceiptModalData] = useState<CollectionRecord | null>(null);
@@ -276,6 +300,17 @@ export default function App() {
   const [isMikrotikModalOpen, setIsMikrotikModalOpen] = useState(false);
   const [isInstitutionalBillOpen, setIsInstitutionalBillOpen] = useState(false);
   const [institutionalBillClient, setInstitutionalBillClient] = useState<Client | null>(null);
+  const [statementClient, setStatementClient] = useState<Client | null>(null);
+  const [isStatementOpen, setIsStatementOpen] = useState(false);
+  const [isRequestsModalOpen, setIsRequestsModalOpen] = useState(false);
+  const [isBillingAutoModalOpen, setIsBillingAutoModalOpen] = useState(false);
+  const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
+  const [isFiberMonitorModalOpen, setIsFiberMonitorModalOpen] = useState(false);
+  const [isClosingBackupModalOpen, setIsClosingBackupModalOpen] = useState(false);
+  const [welcomeCardState, setWelcomeCardState] = useState<{
+    client: Client;
+    isNewClient: boolean;
+  } | null>(null);
   const [mikrotikSessionPassword, setMikrotikSessionPassword] = useState('');
   const [editingCollectionRecord, setEditingCollectionRecord] = useState<CollectionRecord | null>(null);
   const [editRequestModalData, setEditRequestModalData] = useState<{
@@ -332,6 +367,8 @@ export default function App() {
     setCollectors(getCollectors());
     setPortalPasswords(getPortalPasswords());
     setWhatsAppConfig(getWhatsAppConfig());
+    setOnlinePaymentRequests(getOnlinePaymentRequests());
+    setServiceRequests(getServiceRequests());
     const currentGasUrl = getGasScriptUrl();
     if (currentGasUrl) {
       setGasScriptUrl(currentGasUrl);
@@ -544,7 +581,7 @@ export default function App() {
     }
 
     if (role === 'client' && options?.client) {
-      const line = options.businessLine || options.client.businessLine || 'wifi';
+      const line: BusinessLine = 'wifi';
       setBusinessLine(line);
       loadLedger(line);
       const freshClient =
@@ -814,6 +851,9 @@ export default function App() {
 
     setIsAddClientModalOpen(false);
     setEditingClient(null);
+    if (!exists) {
+      setWelcomeCardState({ client: finalClient, isNewClient: true });
+    }
     schedulePushStateToServer(0);
     if (gasScriptUrl) {
       pushAllToGas(gasScriptUrl, {
@@ -1425,10 +1465,27 @@ export default function App() {
   const currentColIdx = collectors.findIndex((c) => c.id === currentCollectorId);
   const currentCollector = collectors[currentColIdx >= 0 ? currentColIdx : 0];
   const pendingCount = editRequests.filter((r) => r.status === 'pending').length;
+  const pendingOnlinePayCount = onlinePaymentRequests.filter((r) => r.status === 'pending').length;
+  const pendingServiceReqCount = serviceRequests.filter((r) => r.status === 'pending').length;
+  const lowStockCount = inventory.filter((item) => {
+    const remaining = Math.max(0, item.totalQty - item.usedQty);
+    const threshold = item.minStock !== undefined ? item.minStock : 3;
+    return threshold > 0 && remaining <= threshold;
+  }).length;
   const isCollectorRole = isCollectorUserRole(currentRole);
   const openComplaintsCount = complaints.filter((c) =>
     isCollectorRole ? c.businessLine === businessLine && c.status !== 'solved' : c.status !== 'solved'
   ).length;
+
+  const handleOpenStatement = (targetClient?: Client) => {
+    const chosen = targetClient || clients[0] || null;
+    if (!chosen) {
+      showToast('স্টেটমেন্ট দেখানোর মতো কোনো গ্রাহক তালিকায় নেই।');
+      return;
+    }
+    setStatementClient(chosen);
+    setIsStatementOpen(true);
+  };
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col font-sans">
@@ -1467,7 +1524,14 @@ export default function App() {
       {/* Body Wrapper */}
       <div
         className={`flex-1 flex min-h-0 ${
-          receiptModalData || dueCardClient || isInstitutionalBillOpen ? 'no-print' : ''
+          receiptModalData ||
+          dueCardClient ||
+          isInstitutionalBillOpen ||
+          welcomeCardState ||
+          isStatementOpen ||
+          isClosingBackupModalOpen
+            ? 'no-print'
+            : ''
         }`}
       >
         <Sidebar
@@ -1510,6 +1574,14 @@ export default function App() {
             setInstitutionalBillClient(null);
             setIsInstitutionalBillOpen(true);
           }}
+          pendingOnlineRequestsCount={pendingOnlinePayCount + pendingServiceReqCount}
+          lowStockCount={lowStockCount}
+          onOpenRequestsModal={() => setIsRequestsModalOpen(true)}
+          onOpenStatementModal={() => handleOpenStatement()}
+          onOpenBillingAutomationModal={() => setIsBillingAutoModalOpen(true)}
+          onOpenBroadcastModal={() => setIsBroadcastModalOpen(true)}
+          onOpenFiberMonitorModal={() => setIsFiberMonitorModalOpen(true)}
+          onOpenDailyClosingBackupModal={() => setIsClosingBackupModalOpen(true)}
           onLogout={handleLogout}
         />
 
@@ -1662,6 +1734,15 @@ export default function App() {
               onViewDueCard={(client) => setDueCardClient(client)}
               onEditClientDue={(client) => setDueEditClient(client)}
               onClearAllDues={handleClearAllDues}
+              pendingOnlinePayCount={pendingOnlinePayCount}
+              pendingServiceReqCount={pendingServiceReqCount}
+              lowStockCount={lowStockCount}
+              onViewStatement={(clientArg) => handleOpenStatement(clientArg)}
+              onOpenPaymentServiceRequests={() => setIsRequestsModalOpen(true)}
+              onOpenBillingAutomation={() => setIsBillingAutoModalOpen(true)}
+              onOpenBulkBroadcast={() => setIsBroadcastModalOpen(true)}
+              onOpenFiberMonitor={() => setIsFiberMonitorModalOpen(true)}
+              onOpenDailyClosingBackup={() => setIsClosingBackupModalOpen(true)}
               onAddExpense={handleAddExpense}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}
@@ -1693,6 +1774,7 @@ export default function App() {
               onViewDueCard={(client) => setDueCardClient(client)}
               onEditClientDue={(client) => setDueEditClient(client)}
               onClearAllDues={handleClearAllDues}
+              onViewStatement={(clientArg) => handleOpenStatement(clientArg)}
             />
           )}
 
@@ -1761,6 +1843,7 @@ export default function App() {
               <TechnicianPortal
                 complaints={complaints}
                 onUpdateStatus={handleUpdateComplaintStatus}
+                onOpenFiberMonitor={() => setIsFiberMonitorModalOpen(true)}
               />
             </>
           )}
@@ -1856,15 +1939,19 @@ export default function App() {
           {currentTab === 'client_portal' && (
             <>
               <div className="max-w-6xl mx-auto px-3 sm:px-5 pt-3">
-                <NoticeBanner notices={notices} viewer="client" businessLine={businessLine} compact />
+                <NoticeBanner notices={notices} viewer="client" businessLine="wifi" compact />
               </div>
               <ClientPortal
-                clients={clients}
-                collections={collections}
-                currentMonth={currentMonth}
-                businessLine={businessLine}
+                clients={businessLine === 'wifi' ? clients : getClients('wifi')}
+                collections={businessLine === 'wifi' ? collections : getCollections('wifi')}
+                currentMonth={businessLine === 'wifi' ? currentMonth : getCurrentMonth('wifi')}
+                businessLine="wifi"
+                isClientApp={isClientApp || currentRole === 'client'}
+                businessNumber={whatsAppConfig.businessNumber}
                 initialClient={loggedInClient}
                 complaints={complaints}
+                onlinePaymentRequests={onlinePaymentRequests}
+                serviceRequests={serviceRequests}
                 onUpdateClient={handleUpdateClient}
                 onViewReceipt={(receipt) => {
                   setReceiptAutoSendStatus(null);
@@ -1874,6 +1961,27 @@ export default function App() {
                 onViewDueCard={(client) => setDueCardClient(client)}
                 onCreateComplaint={handleCreateComplaint}
                 onSubmitNotSolvedComment={handleNotSolvedComment}
+                onSubmitOnlinePayment={(payload) => {
+                  const res = submitOnlinePaymentRequest({
+                    ...payload,
+                    businessLine: 'wifi',
+                  });
+                  if (res.success) {
+                    setOnlinePaymentRequests(getOnlinePaymentRequests());
+                    schedulePushStateToServer(0);
+                    showToast(res.message);
+                  }
+                  return { success: res.success, message: res.message };
+                }}
+                onSubmitServiceRequest={(payload) => {
+                  const res = submitServiceRequest(payload);
+                  if (res.success) {
+                    setServiceRequests(getServiceRequests());
+                    schedulePushStateToServer(0);
+                    showToast(res.message);
+                  }
+                  return { success: res.success, message: res.message };
+                }}
               />
             </>
           )}
@@ -1984,6 +2092,16 @@ export default function App() {
         />
       )}
 
+      {welcomeCardState && (
+        <WelcomeClientModal
+          client={welcomeCardState.client}
+          whatsAppConfig={whatsAppConfig}
+          serverWaConfigured={serverWaConfigured}
+          isNewClient={welcomeCardState.isNewClient}
+          onClose={() => setWelcomeCardState(null)}
+        />
+      )}
+
       {kycClient && (
         <ClientKycModal
           client={kycClient}
@@ -1993,6 +2111,14 @@ export default function App() {
             setEditingClient(kycClient);
             setKycClient(null);
             setIsAddClientModalOpen(true);
+          }}
+          onSendWelcomeCard={(targetClient) => {
+            setKycClient(null);
+            setWelcomeCardState({ client: targetClient, isNewClient: false });
+          }}
+          onViewStatement={(targetClient) => {
+            setKycClient(null);
+            handleOpenStatement(targetClient);
           }}
         />
       )}
@@ -2171,6 +2297,7 @@ export default function App() {
             category: InventoryCategory;
             unit: 'পিস' | 'মিটার' | 'রোল';
             totalQty: number;
+            minStock?: number;
             unitPrice: number;
             serialOrBrand?: string;
             notes?: string;
@@ -2194,6 +2321,12 @@ export default function App() {
             schedulePushStateToServer(0);
             showToast('স্টক ও মালামাল হিসাব আপডেট করা হয়েছে।');
           }}
+          onUpdateMinStock={(itemId, minStock) => {
+            const updated = updateInventoryItemMinStock(itemId, minStock);
+            setInventory(updated);
+            schedulePushStateToServer(0);
+            showToast(`সতর্কতা সীমা (Min Stock: ${minStock}) আপডেট করা হয়েছে।`);
+          }}
           onDeleteItem={(itemId) => {
             const updated = deleteInventoryItem(itemId);
             setInventory(updated);
@@ -2201,6 +2334,153 @@ export default function App() {
             showToast('আইটেমটি ইনভেন্টরি থেকে ডিলিট করা হয়েছে।');
           }}
           onClose={() => setIsInventoryModalOpen(false)}
+        />
+      )}
+
+      {isStatementOpen && statementClient && currentRole === 'admin' && (
+        <ClientStatementModal
+          client={statementClient}
+          allClients={clients}
+          collections={collections}
+          monthlySnapshots={monthlySnapshots}
+          currentMonth={currentMonth}
+          businessLine={businessLine}
+          onSelectClient={(nextClient) => setStatementClient(nextClient)}
+          onClose={() => {
+            setIsStatementOpen(false);
+            setStatementClient(null);
+          }}
+        />
+      )}
+
+      {isRequestsModalOpen && currentRole === 'admin' && (
+        <PaymentAndServiceRequestsModal
+          onlineRequests={onlinePaymentRequests}
+          serviceRequests={serviceRequests}
+          onApprovePayment={(reqId) => {
+            const res = reviewOnlinePaymentRequest({
+              requestId: reqId,
+              decision: 'approved',
+              reviewerName: getCurrentActorName(),
+            });
+            reloadAllFromStorage();
+            schedulePushStateToServer(0);
+            showToast(res.message);
+            if (res.success && res.receipt) {
+              setReceiptAutoSendStatus(null);
+              setIsNewPaymentModal(true);
+              setReceiptModalData(res.receipt);
+              if (whatsAppConfig.autoSendOnPayment && serverWaConfigured) {
+                sendWhatsAppReceiptViaServer(
+                  res.receipt,
+                  res.client,
+                  whatsAppConfig.businessNumber
+                ).then((waRes) => setReceiptAutoSendStatus(waRes));
+              }
+            }
+          }}
+          onRejectPayment={(reqId, reason) => {
+            const res = reviewOnlinePaymentRequest({
+              requestId: reqId,
+              decision: 'rejected',
+              reviewerName: getCurrentActorName(),
+              rejectionReason: reason,
+            });
+            setOnlinePaymentRequests(getOnlinePaymentRequests());
+            schedulePushStateToServer(0);
+            showToast(res.message);
+          }}
+          onApproveService={(reqId, note) => {
+            const res = reviewServiceRequest({
+              requestId: reqId,
+              decision: 'approved',
+              reviewerName: getCurrentActorName(),
+              adminNote: note,
+            });
+            reloadAllFromStorage();
+            schedulePushStateToServer(0);
+            showToast(res.message);
+          }}
+          onRejectService={(reqId, note) => {
+            const res = reviewServiceRequest({
+              requestId: reqId,
+              decision: 'rejected',
+              reviewerName: getCurrentActorName(),
+              adminNote: note,
+            });
+            setServiceRequests(getServiceRequests());
+            schedulePushStateToServer(0);
+            showToast(res.message);
+          }}
+          onViewReceiptId={(receiptId) => {
+            const found =
+              collections.find((c) => c.id === receiptId) ||
+              getCollections('wifi').find((c) => c.id === receiptId) ||
+              getCollections('dish').find((c) => c.id === receiptId);
+            if (found) {
+              setIsRequestsModalOpen(false);
+              setReceiptAutoSendStatus(null);
+              setIsNewPaymentModal(false);
+              setReceiptModalData(found);
+            } else {
+              showToast('রিসিপ্টটি পাওয়া যায়নি।');
+            }
+          }}
+          onClose={() => setIsRequestsModalOpen(false)}
+        />
+      )}
+
+      {isBillingAutoModalOpen && currentRole === 'admin' && (
+        <BillingAutomationModal
+          clients={clients}
+          currentMonth={currentMonth}
+          businessLine={businessLine}
+          onRefresh={() => {
+            reloadAllFromStorage();
+            schedulePushStateToServer(0);
+          }}
+          onClose={() => setIsBillingAutoModalOpen(false)}
+        />
+      )}
+
+      {isBroadcastModalOpen && currentRole === 'admin' && (
+        <BulkBroadcastModal
+          clients={clients}
+          areas={areas}
+          currentMonth={currentMonth}
+          businessLine={businessLine}
+          whatsAppConfig={whatsAppConfig}
+          onClose={() => setIsBroadcastModalOpen(false)}
+        />
+      )}
+
+      {isFiberMonitorModalOpen &&
+        (currentRole === 'admin' || currentRole === 'technician') && (
+          <FiberOltMonitorModal
+            clients={currentRole === 'technician' ? getClients('wifi') : clients}
+            areas={currentRole === 'technician' ? getAreas('wifi') : areas}
+            businessLine={currentRole === 'technician' ? 'wifi' : businessLine}
+            onRefresh={() => {
+              reloadAllFromStorage();
+              schedulePushStateToServer(0);
+            }}
+            onClose={() => setIsFiberMonitorModalOpen(false)}
+          />
+        )}
+
+      {isClosingBackupModalOpen && currentRole === 'admin' && (
+        <DailyClosingBackupModal
+          businessLine={businessLine}
+          collections={collections}
+          monthlySnapshots={monthlySnapshots}
+          expenses={expenses}
+          settlements={settlements}
+          onStateRestored={() => {
+            reloadAllFromStorage();
+            schedulePushStateToServer(0);
+            showToast('সিস্টেম ব্যাকআপ সফলভাবে রিস্টোর ও সিঙ্ক হয়েছে!');
+          }}
+          onClose={() => setIsClosingBackupModalOpen(false)}
         />
       )}
 

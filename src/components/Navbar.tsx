@@ -58,7 +58,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     <header
       className={`no-print sticky top-0 z-30 text-white border-b pt-safe ${
         isClientApp
-          ? 'bg-[#2e1065] border-purple-900/60'
+          ? 'bg-[#081f47] border-blue-900/60'
           : 'bg-[#0b1f44] border-slate-800'
       }`}
     >
@@ -159,8 +159,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="w-9 h-9 rounded-lg border border-white/20"
               />
               <div>
-                <div className="font-bold text-sm leading-tight text-white">SCN Client Portal</div>
-                <div className="text-[11px] text-purple-200">Shilok Cable Network</div>
+                <div className="font-bold text-sm leading-tight text-white">SCN Fiber Client</div>
+                <div className="text-[11px] text-sky-200">Shilok Cable Network</div>
               </div>
             </div>
           ) : (

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { BusinessLine, Client, ClientStatus } from '../types/isp';
 import { WIFI_PACKAGES, DISH_PACKAGES } from '../utils/storage';
+import { formatClientAddress } from '../utils/institutionalBill';
 import {
   FileSpreadsheet,
   Upload,
@@ -1009,7 +1010,15 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
       const resolvedMobile = mapping.mobile ? normalizePhoneText(row[mapping.mobile] || '') || '-' : '-';
       const resolvedFather = (mapping.fatherName ? (row[mapping.fatherName] || '').trim() : '') || '-';
-      const resolvedAddress = addr || clientArea;
+      const resolvedBox = mapping.boxNo ? (row[mapping.boxNo] || '').trim() : '';
+      const resolvedAreaForUpdate =
+        explicitArea || sectionArea ? clientArea : matchedExisting?.area || clientArea;
+      const resolvedAddress = formatClientAddress({
+        area: clientArea,
+        subArea: resolvedBox || matchedExisting?.subArea,
+        boxNo: resolvedBox || matchedExisting?.boxNo,
+        address: addr,
+      });
 
       if (matchedExisting && duplicateMode === 'update') {
         const nextFee = !isNaN(rawFee) && rawFee > 0 ? rawFee : matchedExisting.monthlyFee;
@@ -1025,8 +1034,13 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           clientName: name || matchedExisting.clientName,
           fatherName: resolvedFather !== '-' ? resolvedFather : matchedExisting.fatherName,
           mobile: resolvedMobile !== '-' ? resolvedMobile : matchedExisting.mobile,
-          area: explicitArea || sectionArea ? clientArea : matchedExisting.area,
-          address: addr ? resolvedAddress : explicitArea || sectionArea ? clientArea : matchedExisting.address,
+          area: resolvedAreaForUpdate,
+          address: formatClientAddress({
+            area: resolvedAreaForUpdate,
+            subArea: resolvedBox || matchedExisting.subArea,
+            boxNo: resolvedBox || matchedExisting.boxNo,
+            address: addr || matchedExisting.address,
+          }),
           monthlyFee: nextFee,
           currentMonthBill: effectiveFee,
           previousDue: mapping.previousDue && !isNaN(rawDue) && rawDue > 0 ? rawDue : matchedExisting.previousDue,

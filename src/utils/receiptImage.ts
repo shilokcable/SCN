@@ -5,7 +5,11 @@ import {
   getEffectiveMonthlyBill,
   getClientTotalDue,
 } from './storage';
-import { InstitutionalBillLineItem, amountToWordsEn } from './institutionalBill';
+import {
+  InstitutionalBillLineItem,
+  amountToWordsEn,
+  formatClientAddress,
+} from './institutionalBill';
 
 export interface GeneratedReceiptImage {
   blob: Blob;
@@ -53,6 +57,11 @@ export function buildWhatsAppCaption(
   businessNumber = '01815528967'
 ): string {
   const isDish = (receipt.businessLine || client?.businessLine) === 'dish';
+  const fatherName =
+    client?.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '';
+  const fullAddress = formatClientAddress(
+    client || { area: '', address: '' }
+  );
   const discountAmt =
     receipt.discountAtPayment !== undefined
       ? receipt.discountAtPayment
@@ -65,6 +74,8 @@ export function buildWhatsAppCaption(
     ``,
     `📄 রশিদ নং: *${receipt.id}*`,
     `👤 গ্রাহক: *${receipt.clientName}* (${receipt.clientId})`,
+    ...(fatherName ? [`👨‍👦 পিতার নাম: *${fatherName}*`] : []),
+    `📍 ঠিকানা: ${fullAddress}`,
     `🔌 ${isDish ? 'কার্ড নং' : 'IP/PPPoE'}: ${receipt.pppoeUsername}`,
     `📅 বিলের মাস: ${receipt.month}`,
     ...(discountAmt > 0 ? [`🎁 মাসিক ডিসকাউন্ট: *-৳${discountAmt}*`] : []),
@@ -98,6 +109,37 @@ function roundRect(
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+function drawFittedDetailText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  fontWeight: string,
+  startSize: number,
+  minSize = 13,
+  fontFamily = '"Hind Siliguri", Arial, sans-serif'
+) {
+  let size = startSize;
+  while (size > minSize) {
+    ctx.font = `${fontWeight} ${size}px ${fontFamily}`;
+    if (ctx.measureText(text).width <= maxWidth) {
+      break;
+    }
+    size -= 0.5;
+  }
+  ctx.font = `${fontWeight} ${size}px ${fontFamily}`;
+  if (ctx.measureText(text).width <= maxWidth) {
+    ctx.fillText(text, x, y);
+    return;
+  }
+  let trimmed = text;
+  while (trimmed.length > 3 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  ctx.fillText(`${trimmed}…`, x, y);
 }
 
 export async function generateReceiptJpg(
@@ -199,7 +241,7 @@ export async function generateReceiptJpg(
 
   // Client Details Box
   ctx.fillStyle = '#f8fbff';
-  roundRect(ctx, 56, 282, width - 112, 230, 18);
+  roundRect(ctx, 56, 280, width - 112, 242, 18);
   ctx.fill();
   ctx.strokeStyle = '#bfdbfe';
   ctx.lineWidth = 1.5;
@@ -220,38 +262,48 @@ export async function generateReceiptJpg(
       ? Math.min(Math.max(0, client.monthlyDiscount || 0), packageFee)
       : 0;
   const netMonthlyBill = Math.max(0, packageFee - discountApplied);
+  const fatherDisplay =
+    client?.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '—';
+  const formattedAddress = formatClientAddress(client);
 
   const details: [string, string][] = [
     ['Client ID', receipt.clientId],
     ['Client Name', receipt.clientName],
+    ["Father's Name", fatherDisplay],
     isDish
-      ? ["Father's Name", client?.fatherName && client.fatherName !== '-' ? client.fatherName : '—']
-      : ['IP / PPPoE / STB', `${receipt.pppoeUsername}${client?.ipAddress ? ` (${client.ipAddress})` : ''}`],
-    ...(isDish ? ([['Card No', receipt.pppoeUsername || receipt.clientId]] as [string, string][]) : []),
-    ['Address / Area', client?.address || client?.area || 'Shilok, Rangunia'],
+      ? ['Card No', receipt.pppoeUsername || receipt.clientId]
+      : ['IP / PPPoE', `${receipt.pppoeUsername}${client?.ipAddress ? ` (${client.ipAddress})` : ''}`],
+    ['Address / Area', formattedAddress],
     ['Mobile', client?.mobile && client.mobile !== '-' ? client.mobile : '—'],
-    ...(isDish
-      ? []
-      : ([
-          [
-            'Package',
-            `${client?.packageSpeed || 'WiFi'} (৳${netMonthlyBill}/মাস${
-              discountApplied > 0 ? ` · -৳${discountApplied} ছাড়` : ''
-            })`,
-          ],
-        ] as [string, string][])),
+    [
+      'Package',
+      isDish
+        ? `${client?.packageSpeed || 'Dish TV'} (৳${netMonthlyBill}/মাস${
+            discountApplied > 0 ? ` · -৳${discountApplied} ছাড়` : ''
+          })`
+        : `${client?.packageSpeed || 'WiFi'} (৳${netMonthlyBill}/মাস${
+            discountApplied > 0 ? ` · -৳${discountApplied} ছাড়` : ''
+          })`,
+    ],
   ];
 
   details.forEach(([k, v], i) => {
-    const y = 320 + i * 33;
+    const y = 313 + i * 31;
     ctx.fillStyle = primaryDark;
-    ctx.font = 'bold 18px "Hind Siliguri", Arial, sans-serif';
+    ctx.font = 'bold 17px "Hind Siliguri", Arial, sans-serif';
     ctx.fillText(k, 80, y);
 
     ctx.fillStyle = '#0f172a';
-    ctx.font = i === 1 ? 'bold 19px "Hind Siliguri", Arial, sans-serif' : '600 18px "Hind Siliguri", Arial, sans-serif';
-    const valStr = `: ${String(v).slice(0, 48)}`;
-    ctx.fillText(valStr, 255, y);
+    drawFittedDetailText(
+      ctx,
+      `: ${String(v)}`,
+      248,
+      y,
+      width - 248 - 74,
+      i === 1 ? 'bold' : '600',
+      i === 1 ? 18 : 17,
+      12.5
+    );
   });
 
   // Payment Ledger Box
@@ -323,22 +375,22 @@ export async function generateReceiptJpg(
 
   const tableX = 56;
   const tableW = 540;
-  let rowY = 536;
+  let rowY = 538;
 
   // Table header
   ctx.fillStyle = primaryDark;
-  roundRect(ctx, tableX, rowY, tableW, 42, 10);
+  roundRect(ctx, tableX, rowY, tableW, 40, 10);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 18px Arial, sans-serif';
-  ctx.fillText('Description', tableX + 20, rowY + 27);
+  ctx.fillText('Description', tableX + 20, rowY + 26);
   ctx.textAlign = 'right';
-  ctx.fillText('Amount', tableX + tableW - 20, rowY + 27);
+  ctx.fillText('Amount', tableX + tableW - 20, rowY + 26);
   ctx.textAlign = 'left';
-  rowY += 44;
+  rowY += 42;
 
   ledgerRows.forEach((row) => {
-    const rowH = 44;
+    const rowH = ledgerRows.length > 6 ? 41 : 44;
     ctx.fillStyle = row.bg || '#ffffff';
     ctx.fillRect(tableX, rowY, tableW, rowH);
     ctx.strokeStyle = '#cbd5e1';
@@ -346,12 +398,12 @@ export async function generateReceiptJpg(
     ctx.strokeRect(tableX, rowY, tableW, rowH);
 
     ctx.fillStyle = row.color || '#1e293b';
-    ctx.font = row.bold ? 'bold 17px "Hind Siliguri", Arial, sans-serif' : '600 17px "Hind Siliguri", Arial, sans-serif';
-    ctx.fillText(row.label, tableX + 18, rowY + 28);
+    ctx.font = row.bold ? 'bold 16.5px "Hind Siliguri", Arial, sans-serif' : '600 16.5px "Hind Siliguri", Arial, sans-serif';
+    ctx.fillText(row.label, tableX + 18, rowY + 27);
 
     ctx.textAlign = 'right';
     ctx.font = 'bold 18px Arial, sans-serif';
-    ctx.fillText(row.value, tableX + tableW - 18, rowY + 28);
+    ctx.fillText(row.value, tableX + tableW - 18, rowY + 27);
     ctx.textAlign = 'left';
     rowY += rowH;
   });
@@ -823,12 +875,17 @@ export function buildDueWhatsAppCaption(
   const netMonthly = getEffectiveMonthlyBill(client);
   const discountAmt = client.status === 'active' ? getClientDiscountAmount(client) : 0;
   const creditsApplied = (client.paidThisMonth || 0) + Math.max(0, client.advanceBalance || 0);
+  const fatherName =
+    client.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '';
+  const fullAddress = formatClientAddress(client);
 
   const lines = [
     `*SCN - Shilok Cable Network* (${isDish ? 'Dish TV' : 'WiFi Internet'})`,
     `🔔 *বকেয়া বিল পেমেন্ট নোটিশ (Due Payment Card)*`,
     ``,
     `👤 গ্রাহক: *${client.clientName}* (${client.id})`,
+    ...(fatherName ? [`👨‍👦 পিতার নাম: *${fatherName}*`] : []),
+    `📍 ঠিকানা: ${fullAddress}`,
     `🔌 ${isDish ? 'STB/Line' : 'IP/PPPoE'}: ${client.pppoeUsername}`,
     `📅 বিলের মাস: ${currentMonth}`,
     `📦 প্যাকেজ: ${client.packageSpeed} (৳${netMonthly}/মাস${discountAmt > 0 ? `, -৳${discountAmt} ছাড়` : ''})`,
@@ -948,17 +1005,22 @@ export async function generateDueCardJpg(
 
   // Client Details Box
   ctx.fillStyle = '#f8fbff';
-  roundRect(ctx, 56, 282, width - 112, 230, 18);
+  roundRect(ctx, 56, 280, width - 112, 242, 18);
   ctx.fill();
   ctx.strokeStyle = '#bfdbfe';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
+  const fatherDisplay =
+    client.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '—';
+  const formattedAddress = formatClientAddress(client);
+
   const details: [string, string][] = [
     ['Client ID', client.id],
     ['Client Name', client.clientName],
+    ["Father's Name", fatherDisplay],
     ['IP / PPPoE / STB', `${client.pppoeUsername}${client.ipAddress && client.ipAddress !== client.pppoeUsername ? ` (${client.ipAddress})` : ''}`],
-    ['Address / Area', `${client.area}${client.subArea?.trim() || client.boxNo?.trim() ? ` · ${client.subArea?.trim() || client.boxNo?.trim()}` : ''}`],
+    ['Address / Area', formattedAddress],
     ['Mobile', client.mobile && client.mobile !== '-' ? client.mobile : '—'],
     [
       'Package',
@@ -967,15 +1029,22 @@ export async function generateDueCardJpg(
   ];
 
   details.forEach(([k, v], i) => {
-    const y = 320 + i * 33;
+    const y = 313 + i * 31;
     ctx.fillStyle = primaryDark;
-    ctx.font = 'bold 18px "Hind Siliguri", Arial, sans-serif';
+    ctx.font = 'bold 17px "Hind Siliguri", Arial, sans-serif';
     ctx.fillText(k, 80, y);
 
     ctx.fillStyle = '#0f172a';
-    ctx.font = i === 1 ? 'bold 19px "Hind Siliguri", Arial, sans-serif' : '600 18px "Hind Siliguri", Arial, sans-serif';
-    const valStr = `: ${String(v).slice(0, 48)}`;
-    ctx.fillText(valStr, 255, y);
+    drawFittedDetailText(
+      ctx,
+      `: ${String(v)}`,
+      248,
+      y,
+      width - 248 - 74,
+      i === 1 ? 'bold' : '600',
+      i === 1 ? 18 : 17,
+      12.5
+    );
   });
 
   // Ledger Rows
@@ -1022,21 +1091,21 @@ export async function generateDueCardJpg(
 
   const tableX = 56;
   const tableW = 540;
-  let rowY = 536;
+  let rowY = 538;
 
   ctx.fillStyle = primaryDark;
-  roundRect(ctx, tableX, rowY, tableW, 42, 10);
+  roundRect(ctx, tableX, rowY, tableW, 40, 10);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 18px Arial, sans-serif';
-  ctx.fillText('Due Bill Summary', tableX + 20, rowY + 27);
+  ctx.fillText('Due Bill Summary', tableX + 20, rowY + 26);
   ctx.textAlign = 'right';
-  ctx.fillText('Amount', tableX + tableW - 20, rowY + 27);
+  ctx.fillText('Amount', tableX + tableW - 20, rowY + 26);
   ctx.textAlign = 'left';
-  rowY += 44;
+  rowY += 42;
 
   ledgerRows.forEach((row) => {
-    const rowH = 48;
+    const rowH = ledgerRows.length > 5 ? 44 : 48;
     ctx.fillStyle = row.bg || '#ffffff';
     ctx.fillRect(tableX, rowY, tableW, rowH);
     ctx.strokeStyle = '#cbd5e1';
@@ -1044,12 +1113,12 @@ export async function generateDueCardJpg(
     ctx.strokeRect(tableX, rowY, tableW, rowH);
 
     ctx.fillStyle = row.color || '#1e293b';
-    ctx.font = row.bold ? 'bold 17px "Hind Siliguri", Arial, sans-serif' : '600 17px "Hind Siliguri", Arial, sans-serif';
-    ctx.fillText(row.label, tableX + 18, rowY + 30);
+    ctx.font = row.bold ? 'bold 16.5px "Hind Siliguri", Arial, sans-serif' : '600 16.5px "Hind Siliguri", Arial, sans-serif';
+    ctx.fillText(row.label, tableX + 18, rowY + 29);
 
     ctx.textAlign = 'right';
     ctx.font = 'bold 19px Arial, sans-serif';
-    ctx.fillText(row.value, tableX + tableW - 18, rowY + 30);
+    ctx.fillText(row.value, tableX + tableW - 18, rowY + 29);
     ctx.textAlign = 'left';
     rowY += rowH;
   });
@@ -1304,6 +1373,7 @@ export interface InstitutionalBillExportPayload {
   issueDate: string; // formatted DD/MM/YYYY
   dueDate: string; // formatted DD/MM/YYYY
   billToName: string;
+  billAddress?: string;
   attentionLine: string;
   subjectLine: string;
   dueMonthsSummary: string;
@@ -1417,15 +1487,20 @@ function drawScnOfficialSealOnCanvas(
 }
 
 export function buildInstitutionalBillCaption(payload: InstitutionalBillExportPayload): string {
-  const { client, currentMonth, invoiceNo, billToName, dueMonthsSummary, totalPayable, businessNumber, dueDate } =
+  const { client, currentMonth, invoiceNo, billToName, billAddress, dueMonthsSummary, totalPayable, businessNumber, dueDate } =
     payload;
   const isDish = client.businessLine === 'dish';
+  const fatherName =
+    client.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '';
+  const fullAddr = (billAddress && billAddress.trim()) || formatClientAddress(client);
   const lines = [
     `*SCN - SHILOK CABLE NETWORK*`,
     `📄 *প্রাতিষ্ঠানিক অফিশিয়াল বিল / INVOICE*`,
     ``,
     `🧾 বিল নং: *${invoiceNo}*`,
     `🏢 প্রাপক / প্রতিষ্ঠান: *${billToName}* (${client.id})`,
+    ...(fatherName ? [`👨‍👦 পিতা / প্রতিনিধি: *${fatherName}*`] : []),
+    `📍 ঠিকানা: ${fullAddr}`,
     `🔌 ${isDish ? 'কার্ড / লাইন' : 'IP / PPPoE'}: ${client.pppoeUsername}`,
     `📅 চলতি বিল মাস: *${currentMonth}*`,
     ...(dueMonthsSummary ? [`📌 বকেয়া মাসের বিবরণ: *${dueMonthsSummary}*`] : []),
@@ -1448,6 +1523,7 @@ export async function generateInstitutionalBillJpg(
     issueDate,
     dueDate,
     billToName,
+    billAddress,
     attentionLine,
     subjectLine,
     dueMonthsSummary,
@@ -1562,19 +1638,17 @@ export async function generateInstitutionalBillJpg(
   ctx.fillText(billToName.slice(0, 34), 64, 310);
 
   ctx.fillStyle = '#334155';
-  ctx.font = '600 14px "Hind Siliguri", Arial, sans-serif';
-  ctx.fillText(`মনোযোগ / পদবি: ${attentionLine || 'হিসাবরক্ষণ / কর্তৃপক্ষ'}`.slice(0, 46), 64, 336);
-  const fullAddr = [
-    client.address && client.address !== '-' ? client.address : '',
-    client.area || '',
-    client.subArea?.trim() || client.boxNo?.trim() || '',
-  ]
-    .filter(Boolean)
-    .join(', ');
-  ctx.fillText(`ঠিকানা: ${(fullAddr || 'Shilok, Rangunia').slice(0, 48)}`, 64, 362);
-  ctx.fillText(`মোবাইল: ${client.mobile || '—'}`, 64, 388);
+  ctx.font = '600 13.5px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText(`মনোযোগ / পদবি: ${attentionLine || 'হিসাবরক্ষণ / কর্তৃপক্ষ'}`.slice(0, 48), 64, 332);
+  const fullAddr = (billAddress && billAddress.trim()) || formatClientAddress(client);
+  const addrLines = wrapCanvasText(ctx, `ঠিকানা: ${fullAddr}`, 406).slice(0, 2);
+  addrLines.forEach((line, idx) => {
+    ctx.fillText(line, 64, 356 + idx * 19);
+  });
+  const afterAddrY = addrLines.length > 1 ? 399 : 382;
+  ctx.fillText(`মোবাইল: ${client.mobile || '—'}`, 64, afterAddrY);
   if (client.fatherName && client.fatherName !== '-') {
-    ctx.fillText(`পিতা / প্রতিনিধি: ${client.fatherName}`.slice(0, 46), 64, 414);
+    ctx.fillText(`পিতা / প্রতিনিধি: ${client.fatherName}`.slice(0, 46), 64, afterAddrY + 23);
   }
 
   // Right: Connection Info
@@ -1927,6 +2001,616 @@ export async function sendWhatsAppInstitutionalBillViaServer(
       ok: false,
       configured: false,
       message: 'সার্ভারের সাথে সংযোগ করা যায়নি — ডিরেক্ট JPG শেয়ার ব্যবহার করুন।',
+    };
+  }
+}
+
+// ============== NEW CLIENT WELCOME CARD & CLIENT APP QR ==============
+
+const BN_DIGIT_CHARS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+const BN_MONTH_NAMES = [
+  'জানুয়ারি',
+  'ফেব্রুয়ারি',
+  'মার্চ',
+  'এপ্রিল',
+  'মে',
+  'জুন',
+  'জুলাই',
+  'আগস্ট',
+  'সেপ্টেম্বর',
+  'অক্টোবর',
+  'নভেম্বর',
+  'ডিসেম্বর',
+];
+
+function toBengaliDigits(value: string | number): string {
+  return String(value).replace(/[0-9]/g, (d) => BN_DIGIT_CHARS[Number(d)] ?? d);
+}
+
+export function getClientAppDownloadUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/client/`;
+  }
+  return '/client/';
+}
+
+export function formatConnectionDateTimeBn(client: Client): {
+  dateBn: string;
+  timeBn: string;
+  combinedBn: string;
+  rawDate: string;
+  rawTime: string;
+} {
+  let rawDate = (client.connectionDate || '').trim();
+  if (!rawDate && client.connectedAt) {
+    const parsed = new Date(client.connectedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      rawDate = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(
+        parsed.getDate()
+      ).padStart(2, '0')}`;
+    }
+  }
+  if (!rawDate) {
+    const now = new Date();
+    rawDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  }
+
+  let dateBn = rawDate;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+  if (dateMatch) {
+    const year = dateMatch[1];
+    const monthIdx = Number(dateMatch[2]) - 1;
+    const day = String(Number(dateMatch[3]));
+    const monthLabel = BN_MONTH_NAMES[monthIdx] || dateMatch[2];
+    dateBn = `${toBengaliDigits(day)} ${monthLabel} ${toBengaliDigits(year)}`;
+  }
+
+  let rawTime = (client.connectionTime || '').trim();
+  if (!rawTime && client.connectedAt) {
+    const parsed = new Date(client.connectedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      rawTime = `${String(parsed.getHours()).padStart(2, '0')}:${String(
+        parsed.getMinutes()
+      ).padStart(2, '0')}`;
+    }
+  }
+
+  let timeBn = '';
+  const timeMatch = /^(\d{1,2}):(\d{2})/.exec(rawTime);
+  if (timeMatch) {
+    const h24 = Number(timeMatch[1]);
+    const mins = Number(timeMatch[2]);
+    if (h24 >= 0 && h24 <= 23 && mins >= 0 && mins <= 59) {
+      let period = 'রাত';
+      if (h24 >= 4 && h24 < 6) period = 'ভোর';
+      else if (h24 >= 6 && h24 < 12) period = 'সকাল';
+      else if (h24 >= 12 && h24 < 15) period = 'দুপুর';
+      else if (h24 >= 15 && h24 < 18) period = 'বিকাল';
+      else if (h24 >= 18 && h24 < 20) period = 'সন্ধ্যা';
+
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      const hStr = toBengaliDigits(String(h12).padStart(2, '0'));
+      const mStr = toBengaliDigits(String(mins).padStart(2, '0'));
+      timeBn = `${period} ${hStr}:${mStr} মি.`;
+    }
+  }
+
+  const combinedBn = timeBn ? `${dateBn} · ${timeBn}` : dateBn;
+  return { dateBn, timeBn, combinedBn, rawDate, rawTime };
+}
+
+export function getDefaultWelcomeGreeting(client: Client): string {
+  const isDish = client.businessLine === 'dish';
+  return `সম্মানিত ${client.clientName}, আমাদের ${
+    isDish ? 'ডিশ ক্যাবল টিভি' : 'হাই-স্পিড ওয়াইফাই ইন্টারনেট'
+  } পরিবারে যুক্ত হওয়ার জন্য আপনাকে আন্তরিক অভিনন্দন ও শুভেচ্ছা! নিরবচ্ছিন্ন ও মানসম্মত সেবা দিতে আমরা সর্বদা প্রতিশ্রুতিবদ্ধ।`;
+}
+
+export function buildWelcomeWhatsAppCaption(
+  client: Client,
+  businessNumber = '01815528967',
+  clientAppUrl = getClientAppDownloadUrl(),
+  customGreeting?: string
+): string {
+  const isDish = client.businessLine === 'dish';
+  const netMonthly = getEffectiveMonthlyBill(client);
+  const discountAmt = client.status === 'active' ? getClientDiscountAmount(client) : 0;
+  const dateTime = formatConnectionDateTimeBn(client);
+  const greeting = (customGreeting || '').trim() || getDefaultWelcomeGreeting(client);
+  const fullAddress = formatClientAddress(client);
+  const fatherName =
+    client.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '';
+
+  const lines = [
+    `🎉 *SCN - Shilok Cable Network*-এ আপনাকে আন্তরিক স্বাগতম!`,
+    `${greeting}`,
+    ``,
+    `🕒 *সংযোগের তারিখ ও সময়:* ${dateTime.combinedBn}`,
+    ``,
+    `📋 *আপনার সংযোগের বিস্তারিত তথ্য:*`,
+    `🆔 গ্রাহক আইডি (Client ID): *${client.id}*`,
+    `👤 গ্রাহকের নাম: *${client.clientName}*`,
+    ...(fatherName ? [`👨‍👦 পিতা / স্বামীর নাম: *${fatherName}*`] : []),
+    `🔌 ${isDish ? 'কার্ড / লাইন নং' : 'IP / PPPoE ইউজার'}: *${client.pppoeUsername || client.ipAddress}*`,
+    `📦 প্যাকেজ ও মাসিক বিল: *${client.packageSpeed}* (৳${netMonthly}/মাস${
+      discountAmt > 0 ? `, -৳${discountAmt} ছাড়` : ''
+    })`,
+    `📍 এলাকা ও ঠিকানা: ${fullAddress}`,
+    ...(client.mobile && client.mobile !== '-' ? [`📱 মোবাইল: ${client.mobile}`] : []),
+    ...(!isDish && client.router?.wifiSsid ? [`📶 WiFi নাম (SSID): ${client.router.wifiSsid}`] : []),
+    ``,
+    `📲 *আমাদের SCN Client অ্যাপ ডাউনলোড / ইনস্টল করুন:*`,
+    `🔗 অ্যাপ লিংক: ${clientAppUrl}`,
+    `💡 Chrome ব্রাউজারে লিংকটি খুলে *"Install App / Add to Home Screen"* চাপলেই অ্যাপটি ফোনে ইনস্টল হয়ে যাবে।`,
+    `🔐 *লগইন:* আপনার *গ্রাহক আইডি (${client.id})* অথবা *মোবাইল নম্বর* দিয়ে অ্যাপে প্রবেশ করে মাসিক বিল, রশিদ ও সাপোর্ট সেবা নিতে পারবেন।`,
+    ``,
+    `💳 বিকাশ / নগদ পেমেন্ট ও ২৪/৭ হটলাইন: *${businessNumber}*`,
+    `ধন্যবাদান্তে — *MD. JABED Hossain* (Jabed Telecom, Shilok Bazar, Rangunia)`,
+  ];
+
+  return lines.join('\n');
+}
+
+export async function generateWelcomeCardJpg(
+  client: Client,
+  businessNumber = '01815528967',
+  clientAppUrl = getClientAppDownloadUrl(),
+  customGreeting?: string
+): Promise<GeneratedReceiptImage> {
+  const width = 900;
+  const height = 1200;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas context unavailable');
+  }
+
+  const isDish = client.businessLine === 'dish';
+  const primaryDark = isDish ? '#3b0764' : '#092b6b';
+  const primaryMid = isDish ? '#6d28d9' : '#0284c7';
+  const accentEmerald = '#059669';
+
+  const netMonthly = getEffectiveMonthlyBill(client);
+  const discountAmt = client.status === 'active' ? getClientDiscountAmount(client) : 0;
+  const dateTime = formatConnectionDateTimeBn(client);
+  const greeting = (customGreeting || '').trim() || getDefaultWelcomeGreeting(client);
+  const fullAddress = formatClientAddress(client);
+
+  // Canvas Outer Background
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(0, 0, width, height);
+
+  // Main Card Shell
+  ctx.fillStyle = '#ffffff';
+  roundRect(ctx, 26, 26, width - 52, height - 52, 26);
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Top Header Gradient
+  const hdrGrad = ctx.createLinearGradient(26, 26, width - 26, 180);
+  hdrGrad.addColorStop(0, primaryDark);
+  hdrGrad.addColorStop(1, primaryMid);
+  ctx.fillStyle = hdrGrad;
+  roundRect(ctx, 26, 26, width - 52, 162, 24);
+  ctx.fill();
+  ctx.fillRect(26, 130, width - 52, 58);
+
+  // Brand Title
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 32px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('SCN - SHILOK CABLE NETWORK', 60, 82);
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 21px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText(
+    `নতুন সংযোগে আন্তরিক অভিনন্দন ও স্বাগতম • ${
+      isDish ? 'Dish Cable TV' : 'WiFi Broadband'
+    }`,
+    60,
+    120
+  );
+
+  ctx.fillStyle = '#e0f2fe';
+  ctx.font = '600 15px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('Jabed Telecom, School Market, Shilok Bazar, Rangunia', 60, 152);
+
+  // Welcome Pill in Header
+  ctx.fillStyle = accentEmerald;
+  roundRect(ctx, width - 246, 54, 188, 44, 10);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 16px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('WELCOME TO SCN', width - 152, 82);
+  ctx.textAlign = 'left';
+
+  // Connection Date & Time Strip
+  ctx.fillStyle = '#ecfdf5';
+  roundRect(ctx, 54, 210, width - 108, 72, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#6ee7b7';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#065f46';
+  ctx.font = 'bold 14px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('সংযোগ চালুর তারিখ ও সময় (Connection Date & Time):', 78, 236);
+
+  ctx.fillStyle = '#064e3b';
+  ctx.font = 'bold 21px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText(dateTime.combinedBn, 78, 266);
+
+  // Status tag on right of strip
+  ctx.fillStyle = client.status === 'active' ? '#059669' : '#d97706';
+  roundRect(ctx, width - 210, 228, 134, 36, 10);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 15px Arial, sans-serif';
+  ctx.fillText(client.status === 'active' ? 'CONNECTED' : 'REGISTERED', width - 143, 251);
+  ctx.textAlign = 'left';
+
+  // Official Welcome Greeting Box
+  ctx.fillStyle = '#f8fafc';
+  roundRect(ctx, 54, 300, width - 108, 128, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = primaryDark;
+  ctx.font = 'bold 16px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('প্রতিষ্ঠানের পক্ষ থেকে শুভেচ্ছা বার্তা:', 78, 330);
+
+  ctx.fillStyle = '#1e293b';
+  ctx.font = '600 17px "Hind Siliguri", Arial, sans-serif';
+  const greetingLines = wrapCanvasText(ctx, greeting, width - 160).slice(0, 3);
+  greetingLines.forEach((line, idx) => {
+    ctx.fillText(line, 78, 360 + idx * 26);
+  });
+
+  // Client & Connection Details Card
+  const detailsCardY = 442;
+  const detailsCardH = 286;
+  ctx.fillStyle = '#f8fbff';
+  roundRect(ctx, 54, detailsCardY, width - 108, detailsCardH, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#bfdbfe';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = primaryDark;
+  ctx.font = 'bold 17px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('সংযোগ ও প্যাকেজের বিস্তারিত (Connection Details):', 78, detailsCardY + 30);
+
+  const fatherDisplay =
+    client.fatherName && client.fatherName.trim() !== '-' ? client.fatherName.trim() : '—';
+
+  const infoRows: [string, string][] = [
+    ['গ্রাহক আইডি (Client ID)', client.id],
+    ['গ্রাহকের নাম', client.clientName],
+    ['পিতা / স্বামীর নাম', fatherDisplay],
+    [
+      isDish ? 'কার্ড / লাইন নং' : 'IP / PPPoE ইউজার',
+      `${client.pppoeUsername || '—'}${
+        client.ipAddress && client.ipAddress !== client.pppoeUsername
+          ? ` (${client.ipAddress})`
+          : ''
+      }`,
+    ],
+    [
+      'প্যাকেজ ও মাসিক বিল',
+      `${client.packageSpeed} · ৳${netMonthly}/মাস${discountAmt > 0 ? ` (-৳${discountAmt} ছাড়)` : ''}`,
+    ],
+    ['এলাকা ও ঠিকানা', fullAddress],
+    [
+      'মোবাইল ও নেটওয়ার্ক',
+      `${client.mobile && client.mobile !== '-' ? client.mobile : '—'}${
+        !isDish && client.router?.wifiSsid ? `  •  WiFi: ${client.router.wifiSsid}` : ''
+      }`,
+    ],
+  ];
+
+  infoRows.forEach(([label, val], i) => {
+    const y = detailsCardY + 62 + i * 32;
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 15.5px "Hind Siliguri", Arial, sans-serif';
+    ctx.fillText(label, 78, y);
+
+    ctx.fillStyle = i === 0 ? primaryDark : '#0f172a';
+    drawFittedDetailText(
+      ctx,
+      `: ${String(val)}`,
+      284,
+      y,
+      width - 284 - 72,
+      i === 0 || i === 1 ? 'bold' : '600',
+      i === 0 || i === 1 ? 17 : 15.5,
+      12
+    );
+  });
+
+  // SCN Client App Download & Scannable QR Section
+  const appBoxY = 744;
+  const appBoxH = 258;
+  ctx.fillStyle = '#faf5ff';
+  roundRect(ctx, 54, appBoxY, width - 108, appBoxH, 18);
+  ctx.fill();
+  ctx.strokeStyle = '#d8b4fe';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#4c1d95';
+  ctx.font = 'bold 21px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('SCN Client App ডাউনলোড ও ব্যবহার নির্দেশিকা', 78, appBoxY + 38);
+
+  ctx.fillStyle = '#3b0764';
+  ctx.font = '600 15.5px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('১. ডানপাশের QR কোড স্ক্যান করুন অথবা নিচের লিংকে যান।', 78, appBoxY + 72);
+  ctx.fillText('২. Chrome ব্রাউজারে "Install App / Add to Home Screen" চাপুন।', 78, appBoxY + 98);
+  ctx.fillText(
+    `৩. আপনার গ্রাহক আইডি (${client.id}) বা মোবাইল নং দিয়ে লগইন করে`,
+    78,
+    appBoxY + 124
+  );
+  ctx.fillText('    মাসিক বিল, রশিদ ও ২৪/৭ সাপোর্ট টিকেট দেখুন।', 78, appBoxY + 148);
+
+  // URL box inside App section
+  ctx.fillStyle = '#ffffff';
+  roundRect(ctx, 78, appBoxY + 170, 505, 56, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#c084fc';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#6b21a8';
+  ctx.font = 'bold 12px Arial, sans-serif';
+  ctx.fillText('CLIENT APP DOWNLOAD LINK:', 94, appBoxY + 190);
+  ctx.fillStyle = '#1e1b4b';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText(clientAppUrl.slice(0, 48), 94, appBoxY + 213);
+
+  // QR Code on right side of App Section
+  const qrCanvas = document.createElement('canvas');
+  await QRCode.toCanvas(qrCanvas, clientAppUrl, {
+    width: 176,
+    margin: 1,
+    color: { dark: '#3b0764', light: '#ffffff' },
+    errorCorrectionLevel: 'M',
+  });
+
+  const qrBoxX = width - 266;
+  const qrBoxY = appBoxY + 20;
+  ctx.fillStyle = '#ffffff';
+  roundRect(ctx, qrBoxX, qrBoxY, 192, 218, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#a855f7';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.drawImage(qrCanvas, qrBoxX + 8, qrBoxY + 8, 176, 176);
+  ctx.fillStyle = '#4c1d95';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 13px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('স্ক্যান করে অ্যাপ নিন', qrBoxX + 96, qrBoxY + 204);
+  ctx.textAlign = 'left';
+
+  // Bottom Authorized & Support Strip
+  const footY = 1024;
+  ctx.fillStyle = '#e6f0fa';
+  roundRect(ctx, 54, footY, width - 108, 100, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#93c5fd';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = primaryDark;
+  ctx.font = 'bold 15px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('বিল পেমেন্ট ও ২৪/৭ সাপোর্ট:', 78, footY + 32);
+  ctx.font = 'bold 19px monospace';
+  ctx.fillText(`bKash / Nagad / Call: ${businessNumber}`, 78, footY + 60);
+  ctx.fillStyle = '#334155';
+  ctx.font = '600 13px "Hind Siliguri", Arial, sans-serif';
+  ctx.fillText('Jabed Telecom, School Market, Shilok Bazar, Rangunia', 78, footY + 84);
+
+  ctx.fillStyle = primaryDark;
+  ctx.textAlign = 'center';
+  ctx.font = 'italic bold 24px Georgia, serif';
+  ctx.fillText('Jabed Hossain', width - 155, footY + 42);
+  ctx.strokeStyle = primaryDark;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(width - 230, footY + 52);
+  ctx.lineTo(width - 80, footY + 52);
+  ctx.stroke();
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.fillText('MD. JABED Hossain', width - 155, footY + 72);
+  ctx.fillStyle = '#475569';
+  ctx.font = '600 11.5px Arial, sans-serif';
+  ctx.fillText('Proprietor • SCN Network', width - 155, footY + 88);
+  ctx.textAlign = 'left';
+
+  // Navy Footer Bar
+  ctx.fillStyle = primaryDark;
+  ctx.fillRect(26, height - 56, width - 52, 30);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 12px "Hind Siliguri", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    'SCN - Shilok Cable Network • আমাদের সাথে থাকার জন্য আন্তরিক ধন্যবাদ',
+    width / 2,
+    height - 36
+  );
+  ctx.textAlign = 'left';
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
+  const base64 = dataUrl.split(',')[1] || '';
+  const [blob, pngBlob] = await Promise.all([
+    new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Failed to encode JPG'))),
+        'image/jpeg',
+        0.93
+      );
+    }),
+    new Promise<Blob | undefined>((resolve) => {
+      canvas.toBlob((b) => resolve(b || undefined), 'image/png');
+    }),
+  ]);
+
+  const safeClient = client.clientName.replace(/[^a-zA-Z0-9\u0980-\u09FF_-]+/g, '_').slice(0, 24);
+  const fileName = `SCN_WELCOME_${client.id}_${safeClient || 'Client'}.jpg`;
+
+  return { blob, pngBlob, dataUrl, base64, fileName };
+}
+
+export async function shareOrOpenWhatsAppWithWelcomeCard(
+  client: Client,
+  businessNumber = '01815528967',
+  clientAppUrl = getClientAppDownloadUrl(),
+  preGenerated?: GeneratedReceiptImage | null,
+  overridePhone?: string,
+  options?: { customGreeting?: string; preferShareSheet?: boolean }
+): Promise<{ mode: 'web_share' | 'direct_wa' | 'wa_picker' | 'cancelled'; message: string }> {
+  const generated =
+    preGenerated ||
+    (await generateWelcomeCardJpg(
+      client,
+      businessNumber,
+      clientAppUrl,
+      options?.customGreeting
+    ));
+  const caption = buildWelcomeWhatsAppCaption(
+    client,
+    businessNumber,
+    clientAppUrl,
+    options?.customGreeting
+  );
+  const phone = resolveClientWhatsAppNumber(client, overridePhone);
+  const searchPhone = formatLocalBdNumberForSearch(phone);
+
+  const useShareSheet = !phone || Boolean(options?.preferShareSheet);
+  const file = new File([generated.blob], generated.fileName, { type: 'image/jpeg' });
+  if (
+    useShareSheet &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [file] })
+  ) {
+    if (searchPhone && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(searchPhone).catch(() => {});
+    }
+    try {
+      await navigator.share({
+        title: `Welcome to SCN - ${client.clientName}`,
+        text: caption,
+        files: [file],
+      });
+      return {
+        mode: 'web_share',
+        message: searchPhone
+          ? `স্বাগতম কার্ড JPG ও App লিংক শেয়ার করা হয়েছে! WhatsApp Search-এ Paste করুন (${searchPhone} কপি করা আছে)।`
+          : 'Share থেকে সরাসরি স্বাগতম কার্ড JPG ও App লিংক পাঠানো হয়েছে!',
+      };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return {
+          mode: 'cancelled',
+          message: 'শেয়ার বাতিল করা হয়েছে।',
+        };
+      }
+    }
+  }
+
+  const copiedToClipboard = await copyReceiptImageToClipboard(
+    generated.dataUrl,
+    generated.pngBlob
+  );
+  const shouldDownload = !copiedToClipboard || isCoarseTouchDevice();
+  if (shouldDownload) {
+    downloadReceiptBlob(generated.blob, generated.fileName);
+  }
+
+  const waUrl = buildDirectWhatsAppUrl(phone, caption);
+  openExternalWhatsAppUrl(waUrl);
+
+  if (phone) {
+    return {
+      mode: 'direct_wa',
+      message:
+        copiedToClipboard && !shouldDownload
+          ? `গ্রাহকের চ্যাট (+${phone}) খোলা হয়েছে! শুভেচ্ছা মেসেজ ও App লিংক তৈরি আছে — Ctrl+V (Paste) করলে Welcome QR কার্ড JPG যুক্ত হবে।`
+          : `গ্রাহকের চ্যাট (+${phone}) খোলা হয়েছে ও Welcome QR কার্ড JPG সেভ হয়েছে — চ্যাটে 📎 থেকে যুক্ত করুন অথবা "JPG Share" ব্যবহার করুন।`,
+    };
+  }
+
+  return {
+    mode: 'wa_picker',
+    message:
+      copiedToClipboard && !shouldDownload
+        ? 'WhatsApp খোলা হয়েছে! গ্রাহকের চ্যাটে Ctrl+V (Paste) করে স্বাগতম কার্ড JPG পাঠান।'
+        : 'WhatsApp খোলা হয়েছে ও স্বাগতম কার্ড JPG সেভ হয়েছে — চ্যাটে 📎 থেকে যুক্ত করে পাঠান।',
+  };
+}
+
+export async function sendWhatsAppWelcomeCardViaServer(
+  client: Client,
+  businessNumber = '01815528967',
+  clientAppUrl = getClientAppDownloadUrl(),
+  overridePhone?: string,
+  customGreeting?: string
+): Promise<{ ok: boolean; configured: boolean; message: string }> {
+  const recipient = resolveClientWhatsAppNumber(client, overridePhone);
+  if (!recipient) {
+    return {
+      ok: false,
+      configured: true,
+      message: 'গ্রাহকের মোবাইল নম্বর না থাকায় WhatsApp-এ স্বাগতম মেসেজ পাঠানো যায়নি।',
+    };
+  }
+
+  try {
+    const { base64, fileName } = await generateWelcomeCardJpg(
+      client,
+      businessNumber,
+      clientAppUrl,
+      customGreeting
+    );
+    const caption = buildWelcomeWhatsAppCaption(
+      client,
+      businessNumber,
+      clientAppUrl,
+      customGreeting
+    );
+    const res = await fetch('/api/whatsapp/send-receipt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: recipient,
+        businessNumber,
+        imageBase64: base64,
+        fileName,
+        caption,
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; configured?: boolean; message?: string };
+    return {
+      ok: Boolean(data.ok),
+      configured: data.configured !== false,
+      message: data.message || 'WhatsApp স্ট্যাটাস অজানা।',
+    };
+  } catch {
+    return {
+      ok: false,
+      configured: false,
+      message: 'সার্ভারের সাথে সংযোগ করা যায়নি — ডিরেক্ট WhatsApp শেয়ার ব্যবহার করুন।',
     };
   }
 }

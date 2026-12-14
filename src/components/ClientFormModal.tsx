@@ -13,6 +13,7 @@ import {
   addSubAreaForArea,
 } from '../utils/storage';
 import { compareMonths, getMonthOptionsAround } from '../utils/months';
+import { formatClientAddress } from '../utils/institutionalBill';
 import { ClientAvatar } from './ClientAvatar';
 import {
   X,
@@ -76,19 +77,27 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
   );
 
   const initialArea = client ? client.area : availableAreas[0] || 'শিলক বাজার';
+  const initialSubArea = client?.subArea || '';
   const targetLine: BusinessLine = isDish ? 'dish' : 'wifi';
-  const getInitialInsertAfterForArea = (targetAreaName: string): string => {
+  const getInitialInsertAfterForScope = (targetAreaName: string, targetSubAreaName = ''): string => {
     if (!client) return '__END__';
-    const normTarget = targetAreaName.trim().toLowerCase();
+    const normArea = targetAreaName.trim().toLowerCase();
+    const normSub = targetSubAreaName.trim().toLowerCase();
     const normClientArea = (client.area || '').trim().toLowerCase();
-    if (!normTarget || normTarget !== normClientArea) return '__END__';
-    const sameAreaSorted = allClients
-      .filter((c) => (c.area || '').trim().toLowerCase() === normTarget)
+    const normClientSub = (client.subArea || '').trim().toLowerCase();
+    if (!normArea || normArea !== normClientArea) return '__END__';
+    if (normSub && normSub !== normClientSub) return '__END__';
+    const scopedSorted = allClients
+      .filter((c) => {
+        if ((c.area || '').trim().toLowerCase() !== normArea) return false;
+        if (normSub) return (c.subArea || '').trim().toLowerCase() === normSub;
+        return true;
+      })
       .slice()
       .sort((a, b) => (a.serial ?? 999999) - (b.serial ?? 999999));
-    const idx = sameAreaSorted.findIndex((c) => c.id === client.id);
+    const idx = scopedSorted.findIndex((c) => c.id === client.id);
     if (idx === 0) return '__START__';
-    if (idx > 0) return sameAreaSorted[idx - 1].id;
+    if (idx > 0) return scopedSorted[idx - 1].id;
     return '__END__';
   };
 
@@ -99,19 +108,29 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
   const [inactiveReason, setInactiveReason] = useState<string>(
     client?.inactiveReason || DISH_OFF_REASON_PRESETS[0]
   );
+  const getCurrentLocalTimeHHmm = (): string => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  };
+
   const [connectionDate, setConnectionDate] = useState<string>(
     client ? client.connectionDate : new Date().toISOString().slice(0, 10)
+  );
+  const [connectionTime, setConnectionTime] = useState<string>(
+    client?.connectionTime || getCurrentLocalTimeHHmm()
   );
   const [clientName, setClientName] = useState<string>(client ? client.clientName : '');
   const [fatherName, setFatherName] = useState<string>(client ? client.fatherName : '');
   const [mobile, setMobile] = useState<string>(client ? client.mobile : '');
   const [address, setAddress] = useState<string>(client ? client.address : '');
   const [area, setArea] = useState<string>(initialArea);
-  const [subArea, setSubArea] = useState<string>(client?.subArea || '');
+  const [subArea, setSubArea] = useState<string>(initialSubArea);
   const [newSubAreaInput, setNewSubAreaInput] = useState<string>('');
   const [subAreaVersion, setSubAreaVersion] = useState<number>(0);
   const [insertAfterClientId, setInsertAfterClientId] = useState<string>(() =>
-    getInitialInsertAfterForArea(initialArea)
+    getInitialInsertAfterForScope(initialArea, initialSubArea)
   );
   const [newAreaInput, setNewAreaInput] = useState<string>('');
   const [boxNo, setBoxNo] = useState<string>(
@@ -178,6 +197,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
   const [notes, setNotes] = useState<string>(client?.kyc?.notes || '');
 
   const normalizedAreaKey = area.trim().toLowerCase();
+  const normalizedSubAreaKey = subArea.trim().toLowerCase();
   const areaSiblings = React.useMemo(() => {
     return allClients
       .filter(
@@ -189,12 +209,19 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
       .sort((a, b) => (a.serial ?? 999999) - (b.serial ?? 999999));
   }, [allClients, normalizedAreaKey, client]);
 
+  const placementSiblings = React.useMemo(() => {
+    if (!normalizedSubAreaKey) return areaSiblings;
+    return areaSiblings.filter(
+      (c) => (c.subArea || '').trim().toLowerCase() === normalizedSubAreaKey
+    );
+  }, [areaSiblings, normalizedSubAreaKey]);
+
   const areaPositionRank = React.useMemo(() => {
     if (insertAfterClientId === '__START__') return 1;
-    if (insertAfterClientId === '__END__' || !insertAfterClientId) return areaSiblings.length + 1;
-    const idx = areaSiblings.findIndex((s) => s.id === insertAfterClientId);
-    return idx >= 0 ? idx + 2 : areaSiblings.length + 1;
-  }, [insertAfterClientId, areaSiblings]);
+    if (insertAfterClientId === '__END__' || !insertAfterClientId) return placementSiblings.length + 1;
+    const idx = placementSiblings.findIndex((s) => s.id === insertAfterClientId);
+    return idx >= 0 ? idx + 2 : placementSiblings.length + 1;
+  }, [insertAfterClientId, placementSiblings]);
 
   const availableSubAreas = React.useMemo(() => {
     const saved = getSubAreasForArea(area, targetLine);
@@ -205,19 +232,28 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
     return Array.from(new Set([...saved, ...extras, ...currentSel].filter(Boolean)));
   }, [area, targetLine, client, normalizedAreaKey, subArea, subAreaVersion]);
 
+  const handleSelectSubArea = (nextSub: string) => {
+    const cleanSub = nextSub.trim();
+    setSubArea(cleanSub);
+    setBoxNo(cleanSub);
+    setInsertAfterClientId(getInitialInsertAfterForScope(area, cleanSub));
+  };
+
   const handleSelectArea = (nextArea: string) => {
     setArea(nextArea);
-    setInsertAfterClientId(getInitialInsertAfterForArea(nextArea));
     if (client && nextArea.trim().toLowerCase() === (client.area || '').trim().toLowerCase()) {
       const nextSub = (client.subArea || '').trim();
       setSubArea(nextSub);
       setBoxNo(nextSub);
+      setInsertAfterClientId(getInitialInsertAfterForScope(nextArea, nextSub));
     } else {
       const nextSubList = getSubAreasForArea(nextArea, targetLine);
-      if (!nextSubList.some((s) => s.toLowerCase() === subArea.trim().toLowerCase())) {
-        setSubArea('');
-        setBoxNo('');
-      }
+      const keepSub = nextSubList.some((s) => s.toLowerCase() === subArea.trim().toLowerCase())
+        ? subArea.trim()
+        : '';
+      setSubArea(keepSub);
+      setBoxNo(keepSub);
+      setInsertAfterClientId(getInitialInsertAfterForScope(nextArea, keepSub));
     }
   };
 
@@ -238,6 +274,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
     addSubAreaForArea(chosenArea, trimmed, targetLine);
     setSubArea(trimmed);
     setBoxNo(trimmed);
+    setInsertAfterClientId(getInitialInsertAfterForScope(chosenArea, trimmed));
     setNewSubAreaInput('');
     setSubAreaVersion((v) => v + 1);
   };
@@ -278,13 +315,18 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
         isDish && status !== 'active'
           ? inactiveReason.trim() || 'সাময়িক বন্ধ'
           : undefined,
-      connectionDate: isEdit
-        ? client?.connectionDate || ''
-        : connectionDate.trim() || new Date().toISOString().slice(0, 10),
+      connectionDate: connectionDate.trim() || client?.connectionDate || new Date().toISOString().slice(0, 10),
+      connectionTime: connectionTime.trim() || client?.connectionTime || getCurrentLocalTimeHHmm(),
+      connectedAt: client?.connectedAt || new Date().toISOString(),
       clientName: clientName.trim(),
       fatherName: fatherName.trim() || '-',
       mobile: mobile.trim() || '-',
-      address: address.trim() || (chosenSubArea ? `${chosenSubArea}, ${chosenArea}` : chosenArea),
+      address: formatClientAddress({
+        area: chosenArea,
+        subArea: chosenSubArea,
+        boxNo: chosenSubArea || boxNo.trim(),
+        address: address.trim(),
+      }),
       area: chosenArea,
       subArea: chosenSubArea || undefined,
       boxNo: chosenSubArea || boxNo.trim() || '',
@@ -325,7 +367,18 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
       },
     };
 
-    onSave(newClient, { insertAfterClientId });
+    let resolvedInsertAfterClientId = insertAfterClientId;
+    if (chosenSubArea && placementSiblings.length > 0) {
+      if (insertAfterClientId === '__START__') {
+        const firstInAreaIdx = areaSiblings.findIndex((c) => c.id === placementSiblings[0].id);
+        resolvedInsertAfterClientId =
+          firstInAreaIdx > 0 ? areaSiblings[firstInAreaIdx - 1].id : '__START__';
+      } else if (insertAfterClientId === '__END__') {
+        resolvedInsertAfterClientId = placementSiblings[placementSiblings.length - 1].id;
+      }
+    }
+
+    onSave(newClient, { insertAfterClientId: resolvedInsertAfterClientId });
   };
 
   const monthOptions =
@@ -544,7 +597,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
               ১. প্রাথমিক পরিচয় ও সংযোগের তথ্য
             </h3>
 
-            <div className={`grid grid-cols-1 gap-3 ${isEdit || isDish ? 'sm:grid-cols-3' : 'sm:grid-cols-4'}`}>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-slate-600 mb-1 font-bold flex items-center gap-1">
                   <Lock className="w-3 h-3 text-indigo-600" />
@@ -582,17 +635,27 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   <option value="inactive">Inactive (বন্ধ / OFF)</option>
                 </select>
               </div>
-              {!isEdit && !isDish && (
-                <div>
-                  <label className="block text-slate-600 mb-1 font-bold">সংযোগ তারিখ (ঐচ্ছিক)</label>
-                  <input
-                    type="date"
-                    value={connectionDate}
-                    onChange={(e) => setConnectionDate(e.target.value)}
-                    className="w-full bg-[#f8fbff] border border-blue-200 rounded-xl px-3 py-2 text-slate-900 font-mono"
-                  />
-                </div>
-              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-600 mb-1 font-bold">সংযোগের তারিখ (Connection Date)</label>
+                <input
+                  type="date"
+                  value={connectionDate}
+                  onChange={(e) => setConnectionDate(e.target.value)}
+                  className="w-full bg-[#f8fbff] border border-blue-200 rounded-xl px-3 py-2 text-slate-900 font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-600 mb-1 font-bold">সংযোগের সময় (Connection Time)</label>
+                <input
+                  type="time"
+                  value={connectionTime}
+                  onChange={(e) => setConnectionTime(e.target.value)}
+                  className="w-full bg-[#f8fbff] border border-blue-200 rounded-xl px-3 py-2 text-slate-900 font-mono tabular-nums"
+                />
+              </div>
             </div>
 
             {isDish && status !== 'active' && (
@@ -798,10 +861,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   {subArea && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSubArea('');
-                        setBoxNo('');
-                      }}
+                      onClick={() => handleSelectSubArea('')}
                       className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                     >
                       পাড়া ক্লিয়ার
@@ -813,10 +873,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSubArea('');
-                        setBoxNo('');
-                      }}
+                      onClick={() => handleSelectSubArea('')}
                       className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
                         !subArea
                           ? 'bg-[#0b3b8c] text-white border-[#0b3b8c]'
@@ -831,10 +888,7 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                         <button
                           key={sa}
                           type="button"
-                          onClick={() => {
-                            setSubArea(sa);
-                            setBoxNo(sa);
-                          }}
+                          onClick={() => handleSelectSubArea(sa)}
                           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
                             activeSa
                               ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
@@ -877,15 +931,20 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                 </div>
               </div>
 
-              {/* Area Serial Placement inside Selected Area (Both WiFi & Dish) */}
+              {/* Serial Placement scoped to Sub-Area when selected, otherwise Area */}
               <div className="mt-2 pt-3 border-t border-blue-200 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="font-extrabold text-[#092b6b] flex items-center gap-1.5">
                     <ArrowUpDown className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>এই এলাকার সিরিয়াল অবস্থান — কার পরে বসবে?</span>
+                    <span>
+                      {subArea.trim()
+                        ? `"${subArea}" পাড়ার সিরিয়াল অবস্থান — কার পরে বসবে?`
+                        : 'এই এলাকার সিরিয়াল অবস্থান — কার পরে বসবে?'}
+                    </span>
                   </label>
                   <span className="px-2.5 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-black text-[11px] tabular-nums">
-                    অবস্থান: #{areaPositionRank} / {areaSiblings.length + 1} ({area})
+                    অবস্থান: #{areaPositionRank} / {placementSiblings.length + 1} (
+                    {subArea.trim() ? `${area} · ${subArea}` : area})
                   </span>
                 </div>
                 <select
@@ -894,35 +953,61 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   className="w-full min-h-[42px] bg-white border border-indigo-300 rounded-xl px-3 py-2 text-slate-900 font-bold focus:outline-none focus:border-indigo-600"
                 >
                   <option value="__START__">
-                    ১ম অবস্থানে — "{area}" এলাকার সবার শুরুতে
+                    {subArea.trim()
+                      ? `১ম অবস্থানে — "${subArea}" পাড়ার সবার শুরুতে`
+                      : `১ম অবস্থানে — "${area}" এলাকার সবার শুরুতে`}
                   </option>
-                  {areaSiblings.map((sib, idx) => (
+                  {placementSiblings.map((sib, idx) => (
                     <option key={sib.id} value={sib.id}>
                       {idx + 1}. {sib.clientName}
-                      {sib.subArea ? ` (${sib.subArea})` : ''}
+                      {!subArea.trim() && sib.subArea ? ` (${sib.subArea})` : ''}
                       {sib.pppoeUsername ? ` · ${isDish ? 'কার্ড' : 'ID'}: ${sib.pppoeUsername}` : ''} — এর ঠিক পরে
                     </option>
                   ))}
                   <option value="__END__">
-                    সবার শেষে ({areaSiblings.length + 1} নং হিসেবে
-                    {areaSiblings.length === 0 ? ' — এই এলাকায় প্রথম গ্রাহক' : ''})
+                    {subArea.trim()
+                      ? `"${subArea}" পাড়ার সবার শেষে (${placementSiblings.length + 1} নং হিসেবে${
+                          placementSiblings.length === 0 ? ' — এই পাড়ায় প্রথম গ্রাহক' : ''
+                        })`
+                      : `সবার শেষে (${placementSiblings.length + 1} নং হিসেবে${
+                          placementSiblings.length === 0 ? ' — এই এলাকায় প্রথম গ্রাহক' : ''
+                        })`}
                   </option>
                 </select>
                 <p className="text-[11px] text-slate-600">
-                  সেভ করলে <strong>{area}</strong> এলাকার সকল গ্রাহক একসাথে পাশাপাশি সিরিয়ালে থাকবে এবং প্রিন্ট শিটে এই ক্রমেই দেখাবে।
+                  {subArea.trim() ? (
+                    <>
+                      সেভ করলে <strong>{area} ({subArea})</strong> পাড়ার গ্রাহকদের সিরিয়াল তালিকায় এই অবস্থানে যুক্ত হবে (তালিকায় শুধুমাত্র এই পাড়ার {placementSiblings.length} জন গ্রাহক দেখানো হয়েছে)।
+                    </>
+                  ) : (
+                    <>
+                      সেভ করলে <strong>{area}</strong> এলাকার সকল গ্রাহক একসাথে পাশাপাশি সিরিয়ালে থাকবে এবং প্রিন্ট শিটে এই ক্রমেই দেখাবে।
+                    </>
+                  )}
                 </p>
               </div>
             </div>
 
             <div>
-              <label className="block text-slate-600 mb-1 font-bold">পূর্ণ ঠিকানা</label>
+              <label className="block text-slate-600 mb-1 font-bold">পূর্ণ ঠিকানা (অতিরিক্ত বাড়ি/দোকান থাকলে লিখুন)</label>
               <input
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                placeholder="বাড়ি/দোকান নং, রোড, পাড়া..."
+                placeholder="ঐচ্ছিক: বাড়ি/দোকান/রোড (ফাঁকা রাখলে স্বয়ংক্রিয় ঠিকানা বসবে)..."
                 className="w-full bg-[#f8fbff] border border-blue-200 rounded-xl px-3 py-2 text-slate-900"
               />
+              <p className="mt-1.5 text-[11px] font-semibold text-[#0b3b8c] bg-blue-50/70 border border-blue-200 rounded-lg px-2.5 py-1.5">
+                চূড়ান্ত ঠিকানা প্রিভিউ:{' '}
+                <span className="font-bold">
+                  {formatClientAddress({
+                    area: area.trim() || availableAreas[0] || 'শিলক বাজার',
+                    subArea: subArea.trim(),
+                    boxNo: subArea.trim() || boxNo.trim(),
+                    address: address.trim(),
+                  })}
+                </span>
+              </p>
             </div>
           </div>
 
