@@ -363,6 +363,18 @@ export async function pullFromGas(
               inc.lastPaymentCollector !== undefined
                 ? inc.lastPaymentCollector
                 : local.lastPaymentCollector,
+            paidUntilMonth:
+              inc.paidUntilMonth !== undefined ? inc.paidUntilMonth : local.paidUntilMonth,
+            billingStartMonth:
+              inc.billingStartMonth !== undefined
+                ? inc.billingStartMonth
+                : local.billingStartMonth,
+            billingOffMonths:
+              inc.billingOffMonths !== undefined ? inc.billingOffMonths : local.billingOffMonths,
+            billingLedgerNote:
+              inc.billingLedgerNote !== undefined
+                ? inc.billingLedgerNote
+                : local.billingLedgerNote,
             oltPort: inc.oltPort !== undefined ? inc.oltPort : local.oltPort,
             onuMac: inc.onuMac !== undefined ? inc.onuMac : local.onuMac,
           };

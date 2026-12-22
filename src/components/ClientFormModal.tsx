@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { BusinessLine, Client, ClientStatus } from '../types/isp';
+import React, { useEffect, useState } from 'react';
+import { BusinessLine, Client, ClientStatus, CollectionRecord, Collector } from '../types/isp';
 import {
   WIFI_PACKAGES,
   DISH_PACKAGES,
+  AdminClientLedgerInput,
   getClientTotalDue,
   getClientAdvanceBalance,
   getEffectiveMonthlyBillForMonth,
@@ -15,6 +16,7 @@ import {
 import { compareMonths, getMonthOptionsAround } from '../utils/months';
 import { formatClientAddress } from '../utils/institutionalBill';
 import { ClientAvatar } from './ClientAvatar';
+import { ClientMonthLedgerPanel } from './ClientMonthLedgerPanel';
 import {
   X,
   Save,
@@ -31,6 +33,7 @@ import {
   ArrowUpDown,
   Lock,
   Layers,
+  Calendar,
 } from 'lucide-react';
 import { DISH_OFF_REASON_PRESETS } from './DishOffReasonModal';
 
@@ -39,12 +42,19 @@ interface ClientFormModalProps {
   currentMonth?: string;
   client?: Client | null;
   allClients?: Client[];
+  collections?: CollectionRecord[];
   totalClientsCount: number;
   areas?: string[];
+  collectors?: Collector[];
   isAdmin?: boolean;
+  focusSection?: 'profile' | 'billing';
   onAddArea?: (areaName: string) => void;
   onOpenAreaManager?: () => void;
   onViewKyc?: () => void;
+  onApplyBillingLedger?: (
+    input: Omit<AdminClientLedgerInput, 'clientId' | 'businessLine' | 'activeMonth'>
+  ) => void;
+  onResetCollection?: () => void;
   onSave: (client: Client, options?: { insertAfterClientId?: string }) => void;
   onDelete?: (client: Client) => void;
   onClose: () => void;
@@ -55,12 +65,17 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
   currentMonth,
   client,
   allClients = [],
+  collections = [],
   totalClientsCount,
   areas = [],
+  collectors = [],
   isAdmin = true,
+  focusSection = 'profile',
   onAddArea,
   onOpenAreaManager,
   onViewKyc,
+  onApplyBillingLedger,
+  onResetCollection,
   onSave,
   onDelete,
   onClose,
@@ -161,6 +176,9 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
     client ? Math.max(0, client.advanceBalance || 0) : 0
   );
   const [paidUntilMonth, setPaidUntilMonth] = useState<string>(client?.paidUntilMonth || '');
+  const [assignedCollectorId, setAssignedCollectorId] = useState<string>(
+    client?.assignedCollectorId || collectors[0]?.id || 'C1'
+  );
 
   const initialPppoe = client?.pppoeUsername || '';
   const [routerModel, setRouterModel] = useState<string>(client?.router?.model || 'TP-Link Archer C6');
@@ -195,6 +213,29 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
   const [emergencyContact, setEmergencyContact] = useState<string>(client?.kyc?.emergencyContact || '');
   const [photoUrl, setPhotoUrl] = useState<string>(client?.kyc?.photoUrl || '');
   const [notes, setNotes] = useState<string>(client?.kyc?.notes || '');
+  const [showMonthLedger, setShowMonthLedger] = useState<boolean>(
+    Boolean(isDish || focusSection === 'billing')
+  );
+
+  useEffect(() => {
+    if (!client) return;
+    setStatus(client.status);
+    setInactiveReason(client.inactiveReason || DISH_OFF_REASON_PRESETS[0]);
+    setPreviousDue(client.previousDue || 0);
+    setPaidThisMonth(client.paidThisMonth || 0);
+    setAdvanceBalance(Math.max(0, client.advanceBalance || 0));
+    setPaidUntilMonth(client.paidUntilMonth || '');
+    setAssignedCollectorId(client.assignedCollectorId || collectors[0]?.id || 'C1');
+  }, [
+    client?.id,
+    client?.updatedAt,
+    client?.previousDue,
+    client?.paidThisMonth,
+    client?.advanceBalance,
+    client?.paidUntilMonth,
+    client?.assignedCollectorId,
+    client?.status,
+  ]);
 
   const normalizedAreaKey = area.trim().toLowerCase();
   const normalizedSubAreaKey = subArea.trim().toLowerCase();
@@ -346,7 +387,10 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
       paidUntilMonth: trimmedPaidUntil || undefined,
       billingExemptMonth: isEdit ? client?.billingExemptMonth : undefined,
       billingExemptAmount: isEdit ? client?.billingExemptAmount : undefined,
-      assignedCollectorId: client ? client.assignedCollectorId : 'C1',
+      billingStartMonth: isEdit ? client?.billingStartMonth : undefined,
+      billingOffMonths: isEdit ? client?.billingOffMonths : undefined,
+      billingLedgerNote: isEdit ? client?.billingLedgerNote : undefined,
+      assignedCollectorId: assignedCollectorId || (client ? client.assignedCollectorId : 'C1'),
       router: {
         model: routerModel.trim() || 'General Router',
         ip: routerIp.trim() || '192.168.0.1',
@@ -588,6 +632,42 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   </span>
                 </div>
               </div>
+              {client.billingLedgerNote && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-purple-100/80 border border-purple-200 text-[11px] font-bold text-purple-950">
+                  হিসাব নোট: {client.billingLedgerNote}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Admin Collector, Hand-typed Payment, Paid-Until & Month-by-Month ON/OFF Ledger */}
+          {isAdmin && isEdit && client && onApplyBillingLedger && (
+            <div className="space-y-2">
+              {!isDish && focusSection !== 'billing' && (
+                <button
+                  type="button"
+                  onClick={() => setShowMonthLedger((v) => !v)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-[#4c1d95] font-extrabold text-xs flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4" />
+                    <span>মাসভিত্তিক ON/OFF হিসাব ও অ্যাডমিন পেমেন্ট এন্ট্রি</span>
+                  </span>
+                  <span>{showMonthLedger ? 'বন্ধ করুন ▲' : 'খুলুন ▼'}</span>
+                </button>
+              )}
+              {showMonthLedger && (
+                <ClientMonthLedgerPanel
+                  client={client}
+                  businessLine={targetLine}
+                  currentMonth={activeMonth}
+                  collectors={collectors}
+                  existingCollections={collections}
+                  onApplyLedger={onApplyBillingLedger}
+                  onResetCollection={onResetCollection}
+                  highlighted={focusSection === 'billing'}
+                />
+              )}
             </div>
           )}
 
@@ -1275,6 +1355,29 @@ export const ClientFormModal: React.FC<ClientFormModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {collectors.length > 0 && (
+              <div>
+                <label className="block text-slate-600 mb-1 font-bold">
+                  নির্ধারিত কালেক্টর (Collector)
+                </label>
+                <select
+                  value={assignedCollectorId}
+                  onChange={(e) => setAssignedCollectorId(e.target.value)}
+                  className="w-full bg-[#f8fbff] border border-blue-200 rounded-xl px-3 py-2 text-slate-900 font-bold"
+                >
+                  {collectors.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name} ({col.id})
+                    </option>
+                  ))}
+                  {assignedCollectorId &&
+                    !collectors.some((c) => c.id === assignedCollectorId) && (
+                      <option value={assignedCollectorId}>{assignedCollectorId}</option>
+                    )}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Section 3: Router (Only for WiFi) */}

@@ -108,6 +108,7 @@ function mergeClients(
     const iTime = typeof i.updatedAt === 'number' && i.updatedAt > 0 ? i.updatedAt : incomingTs;
     const winner = iTime >= bTime ? i : b;
     const loser = iTime >= bTime ? b : i;
+    const strictlyNewer = bTime !== iTime;
     return {
       ...loser,
       ...winner,
@@ -129,9 +130,18 @@ function mergeClients(
       signalCheckedAt: winner.signalCheckedAt || loser.signalCheckedAt,
       signalNote: winner.signalNote || loser.signalNote,
       portalPassword: winner.portalPassword || loser.portalPassword,
-      paidUntilMonth: winner.paidUntilMonth || loser.paidUntilMonth,
-      lastPaymentDate: winner.lastPaymentDate || loser.lastPaymentDate,
-      lastPaymentCollector: winner.lastPaymentCollector || loser.lastPaymentCollector,
+      paidUntilMonth: strictlyNewer ? winner.paidUntilMonth : winner.paidUntilMonth || loser.paidUntilMonth,
+      billingStartMonth: strictlyNewer ? winner.billingStartMonth : winner.billingStartMonth || loser.billingStartMonth,
+      billingOffMonths: strictlyNewer
+        ? winner.billingOffMonths
+        : winner.billingOffMonths !== undefined
+        ? winner.billingOffMonths
+        : loser.billingOffMonths,
+      billingLedgerNote: strictlyNewer ? winner.billingLedgerNote : winner.billingLedgerNote || loser.billingLedgerNote,
+      lastPaymentDate: strictlyNewer ? winner.lastPaymentDate : winner.lastPaymentDate || loser.lastPaymentDate,
+      lastPaymentCollector: strictlyNewer
+        ? winner.lastPaymentCollector
+        : winner.lastPaymentCollector || loser.lastPaymentCollector,
       router: {
         ...(loser.router || {}),
         ...(winner.router || {}),
@@ -425,6 +435,17 @@ export function mergeAppSyncStates(
     ? incoming.whatsAppConfig || base.whatsAppConfig || DEFAULT_WHATSAPP_CONFIG
     : base.whatsAppConfig || incoming.whatsAppConfig || DEFAULT_WHATSAPP_CONFIG;
 
+  const baseWs = base.websiteSettings;
+  const incWs = incoming.websiteSettings;
+  const websiteSettings = (() => {
+    if (!baseWs && !incWs) return undefined;
+    if (!baseWs) return incWs;
+    if (!incWs) return baseWs;
+    const bTime = typeof baseWs.updatedAt === 'number' ? baseWs.updatedAt : baseTs;
+    const iTime = typeof incWs.updatedAt === 'number' ? incWs.updatedAt : incomingTs;
+    return iTime >= bTime ? incWs : baseWs;
+  })();
+
   const mikrotikConfig = preferIncoming
     ? incoming.mikrotikConfig || base.mikrotikConfig
     : base.mikrotikConfig || incoming.mikrotikConfig;
@@ -476,6 +497,7 @@ export function mergeAppSyncStates(
     collectors: mergedCollectors.length > 0 ? mergedCollectors : INITIAL_COLLECTORS,
     portalPasswords,
     whatsAppConfig,
+    ...(websiteSettings ? { websiteSettings } : {}),
     inventory: mergedInventory,
     inventoryLogs: mergedInventoryLogs,
     onlinePaymentRequests,

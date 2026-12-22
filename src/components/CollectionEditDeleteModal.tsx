@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BusinessLine, CollectionRecord } from '../types/isp';
+import { BusinessLine, CollectionRecord, Collector } from '../types/isp';
 import { getMonthOptionsAround } from '../utils/months';
 import {
   X,
@@ -14,6 +14,7 @@ import {
 interface CollectionEditDeleteModalProps {
   receipt: CollectionRecord;
   businessLine: BusinessLine;
+  collectors?: Collector[];
   onSaveEdit: (data: {
     receiptId: string;
     newAmount: number;
@@ -22,6 +23,8 @@ interface CollectionEditDeleteModalProps {
     paidUntilMonth?: string;
     settleRemainingDue?: boolean;
     notes?: string;
+    collectorId?: string;
+    collectorName?: string;
   }) => void;
   onDelete: (receiptId: string) => void;
   onClose: () => void;
@@ -30,12 +33,14 @@ interface CollectionEditDeleteModalProps {
 export const CollectionEditDeleteModal: React.FC<CollectionEditDeleteModalProps> = ({
   receipt,
   businessLine,
+  collectors = [],
   onSaveEdit,
   onDelete,
   onClose,
 }) => {
   const [amountInput, setAmountInput] = useState<string>(String(receipt.amount));
   const [method, setMethod] = useState<'Cash' | 'bKash' | 'Nagad' | 'Bank'>(receipt.method);
+  const [collectorId, setCollectorId] = useState<string>(receipt.collectorId || '');
   const [trxId, setTrxId] = useState<string>(receipt.transactionId || '');
   const [paidUntilMonth, setPaidUntilMonth] = useState<string>(
     receipt.paidUntilMonth || receipt.month
@@ -57,6 +62,10 @@ export const CollectionEditDeleteModal: React.FC<CollectionEditDeleteModalProps>
     ? 0
     : Math.max(0, totalAtPayment - numericAmount);
 
+  const selectedCollectorObj = collectors.find(
+    (c) => c.id.trim().toUpperCase() === collectorId.trim().toUpperCase()
+  );
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isNaN(numericAmount) || numericAmount <= 0) {
@@ -72,6 +81,8 @@ export const CollectionEditDeleteModal: React.FC<CollectionEditDeleteModalProps>
       paidUntilMonth: showDishPaidUntil ? paidUntilMonth : undefined,
       settleRemainingDue: showDishPaidUntil ? settleRemainingDue : false,
       notes: notes.trim(),
+      collectorId: selectedCollectorObj?.id || collectorId.trim() || receipt.collectorId,
+      collectorName: selectedCollectorObj?.name || (collectorId === receipt.collectorId ? receipt.collectorName : undefined),
     });
     onClose();
   };
@@ -175,6 +186,33 @@ export const CollectionEditDeleteModal: React.FC<CollectionEditDeleteModalProps>
                 </select>
               </div>
             </div>
+
+            {collectors.length > 0 && (
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  কালেক্টর পরিবর্তন করুন
+                </label>
+                <select
+                  value={collectorId}
+                  onChange={(e) => setCollectorId(e.target.value)}
+                  className="w-full min-h-[44px] bg-[#f8fbff] border border-blue-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+                >
+                  {collectors.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name} ({col.id})
+                    </option>
+                  ))}
+                  {!collectors.some(
+                    (col) => col.id.trim().toUpperCase() === collectorId.trim().toUpperCase()
+                  ) &&
+                    collectorId && (
+                      <option value={collectorId}>
+                        {receipt.collectorName || collectorId} ({collectorId})
+                      </option>
+                    )}
+                </select>
+              </div>
+            )}
 
             {method !== 'Cash' && (
               <div>

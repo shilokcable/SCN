@@ -4,6 +4,7 @@ import {
   getClientDiscountAmount,
   getEffectiveMonthlyBill,
   getClientTotalDue,
+  getPublicWebsiteUrl,
 } from './storage';
 import {
   InstitutionalBillLineItem,
@@ -90,6 +91,7 @@ export function buildWhatsAppCaption(
     `👷 আদায়কারী: ${receipt.collectorName}`,
     ``,
     `${isDish ? 'সবার জন্য বিনোদন ও ডিশ সেবা' : 'সবার জন্য ইন্টারনেট'} • হটলাইন: ${businessNumber}`,
+    `🌐 ওয়েবসাইট ও অনলাইন বিল: ${getPublicWebsiteUrl()}`,
   ];
   return lines.join('\n');
 }
@@ -895,6 +897,7 @@ export function buildDueWhatsAppCaption(
     ``,
     `📲 বিকাশ / নগদ পেমেন্ট নম্বর: *${businessNumber}*`,
     `দ্রুত বিল পরিশোধ করে নিরবচ্ছিন্ন সংযোগ উপভোগ করুন। ধন্যবাদ!`,
+    `🌐 ওয়েবসাইট ও অনলাইন বিল: ${getPublicWebsiteUrl()}`,
   ];
   return lines.join('\n');
 }
@@ -1508,6 +1511,7 @@ export function buildInstitutionalBillCaption(payload: InstitutionalBillExportPa
     `🗓 পরিশোধের শেষ তারিখ: ${dueDate}`,
     ``,
     `💳 পেমেন্ট মাধ্যম: নগদ অথবা বিকাশ/নগদ (*${businessNumber}*) — রেফারেন্সে Client ID (${client.id}) দিন।`,
+    `🌐 ওয়েবসাইট ও অনলাইন বিল: ${getPublicWebsiteUrl()}`,
     `ধন্যবাদান্তে, MD. JABED Hossain • SCN (Jabed Telecom, Shilok Bazar)`,
   ];
   return lines.join('\n');
@@ -2147,6 +2151,7 @@ export function buildWelcomeWhatsAppCaption(
     `🔐 *লগইন:* আপনার *গ্রাহক আইডি (${client.id})* অথবা *মোবাইল নম্বর* দিয়ে অ্যাপে প্রবেশ করে মাসিক বিল, রশিদ ও সাপোর্ট সেবা নিতে পারবেন।`,
     ``,
     `💳 বিকাশ / নগদ পেমেন্ট ও ২৪/৭ হটলাইন: *${businessNumber}*`,
+    `🌐 ওয়েবসাইট ও প্যাকেজসমূহ: ${getPublicWebsiteUrl()}`,
     `ধন্যবাদান্তে — *MD. JABED Hossain* (Jabed Telecom, Shilok Bazar, Rangunia)`,
   ];
 

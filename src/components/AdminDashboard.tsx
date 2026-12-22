@@ -81,6 +81,9 @@ import {
   Send,
   Activity,
   DatabaseBackup,
+  RotateCcw,
+  Globe,
+  Facebook,
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -101,6 +104,7 @@ interface AdminDashboardProps {
   onOpenEditModal: (receipt: CollectionRecord, request: EditRequest) => void;
   onAddClient: () => void;
   onEditClient: (client: Client) => void;
+  onOpenClientBilling?: (client: Client) => void;
   onDeleteClient?: (client: Client) => void;
   onViewClientKYC: (client: Client) => void;
   onToggleClientStatus: (client: Client) => void;
@@ -114,6 +118,8 @@ interface AdminDashboardProps {
   onOpenDiscountManager?: () => void;
   onOpenRouterManager?: () => void;
   onOpenNoticeModal?: () => void;
+  onOpenWebsiteSettingsModal?: () => void;
+  onOpenFacebookCardsModal?: () => void;
   onOpenSettlementModal?: () => void;
   onOpenReminderModal?: () => void;
   onOpenInventoryModal?: () => void;
@@ -122,6 +128,9 @@ interface AdminDashboardProps {
   onEditOrDeleteCollection?: (record: CollectionRecord) => void;
   onViewDueCard?: (client: Client) => void;
   onEditClientDue?: (client: Client) => void;
+  onResetClientBill?: (client: Client) => void;
+  onResetCollectionEntry?: (receipt: CollectionRecord) => void;
+  onResetCollectionsBatch?: (receipts: CollectionRecord[]) => void;
   onClearAllDues?: () => void;
   pendingOnlinePayCount?: number;
   pendingServiceReqCount?: number;
@@ -164,6 +173,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenEditModal,
   onAddClient,
   onEditClient,
+  onOpenClientBilling,
   onDeleteClient,
   onViewClientKYC,
   onToggleClientStatus,
@@ -177,6 +187,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenDiscountManager,
   onOpenRouterManager,
   onOpenNoticeModal,
+  onOpenWebsiteSettingsModal,
+  onOpenFacebookCardsModal,
   onOpenSettlementModal,
   onOpenReminderModal,
   onOpenInventoryModal,
@@ -185,6 +197,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onEditOrDeleteCollection,
   onViewDueCard,
   onEditClientDue,
+  onResetClientBill,
+  onResetCollectionEntry,
+  onResetCollectionsBatch,
   onClearAllDues,
   pendingOnlinePayCount = 0,
   pendingServiceReqCount = 0,
@@ -213,6 +228,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [collectionSearch, setCollectionSearch] = useState('');
   const [collectionCollectorFilter, setCollectionCollectorFilter] = useState<string>('all');
   const [activeKpiKey, setActiveKpiKey] = useState<string | null>(null);
+  const [resetConfirmClient, setResetConfirmClient] = useState<Client | null>(null);
+  const [singleResetConfirmReceipt, setSingleResetConfirmReceipt] = useState<CollectionRecord | null>(null);
+  const [batchResetConfirmOpen, setBatchResetConfirmOpen] = useState(false);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
@@ -409,7 +427,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
 
     viewCollections.forEach((rec) => {
-      const key = rec.collectorId || rec.collectorName || 'ADMIN';
+      const rawCid = (rec.collectorId || '').trim();
+      const upperCid = rawCid.toUpperCase();
+      const mappedCid =
+        upperCid === 'COLLECTOR_1' || upperCid === 'COLLECTOR-1'
+          ? 'C1'
+          : upperCid === 'COLLECTOR_2' || upperCid === 'COLLECTOR-2'
+          ? 'C2'
+          : rawCid;
+      const matchedCollector =
+        collectors.find((c) => c.id.trim().toUpperCase() === mappedCid.toUpperCase()) ||
+        collectors.find(
+          (c) =>
+            rec.collectorName &&
+            c.name.trim().toLowerCase() === rec.collectorName.trim().toLowerCase()
+        );
+      const key = matchedCollector?.id || mappedCid || rec.collectorName || 'ADMIN';
       const existing = map.get(key) || {
         id: key,
         name: rec.collectorName || key,
@@ -1239,6 +1272,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               )}
 
+              {onOpenWebsiteSettingsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenWebsiteSettingsModal}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#092b6b] text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 text-[#0b3b8c] shrink-0" />
+                  <span className="truncate">ওয়েবসাইট ও অফার</span>
+                </button>
+              )}
+
+              {onOpenFacebookCardsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenFacebookCardsModal}
+                  className="min-h-[44px] px-3 py-2 rounded-lg bg-[#1877F2]/10 hover:bg-[#1877F2]/20 border border-[#1877F2]/30 text-[#0b4ca8] text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Facebook className="w-4 h-4 text-[#1877F2] shrink-0" />
+                  <span className="truncate">Facebook ফটো কার্ড</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onNavigateToExcel}
@@ -1743,6 +1798,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {c.paidUntilMonth ? ` · পেইড: ${c.paidUntilMonth}` : ''}
                             {adv > 0 ? ` · অগ্রিম: ৳${adv}` : ''}
                           </div>
+                          {c.billingLedgerNote && (
+                            <div className="text-[10px] font-semibold text-purple-800 truncate">
+                              {c.billingLedgerNote}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1838,10 +1898,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       )}
                     </div>
 
-                    {(onOpenInstitutionalBill ||
+                    {(onOpenClientBilling ||
+                      onOpenInstitutionalBill ||
                       onViewStatement ||
                       (c.status === 'active' && due > 0 && onViewDueCard)) && (
                       <div className="flex flex-wrap gap-2">
+                        {onOpenClientBilling && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenClientBilling(c)}
+                            className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg bg-[#4c1d95] hover:bg-[#5b21b6] text-white text-xs font-bold cursor-pointer transition-colors"
+                          >
+                            <Wallet className="w-3.5 h-3.5 text-amber-300" />
+                            <span>হিসাব ও পেমেন্ট</span>
+                          </button>
+                        )}
                         {onViewStatement && (
                           <button
                             type="button"
@@ -1872,6 +1943,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span>বকেয়া কার্ড</span>
                           </button>
                         )}
+                        {isViewingCurrentMonth &&
+                          onResetClientBill &&
+                          (c.paidThisMonth > 0 ||
+                            viewCollections.some((r) => r.clientId === c.id) ||
+                            Boolean(c.paidUntilMonth)) && (
+                            <button
+                              type="button"
+                              onClick={() => setResetConfirmClient(c)}
+                              className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold cursor-pointer transition-colors"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>বিল রিসেট</span>
+                            </button>
+                          )}
                       </div>
                     )}
                   </div>
@@ -1990,6 +2075,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {adv > 0 ? `অগ্রিম: ৳${adv}` : ''}
                           </div>
                         )}
+                        {c.billingLedgerNote && (
+                          <div className="text-[10px] font-semibold text-purple-800 max-w-[230px] truncate" title={c.billingLedgerNote}>
+                            {c.billingLedgerNote}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-slate-600">
                         {(() => {
@@ -2057,6 +2147,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
+                          {onOpenClientBilling && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenClientBilling(c)}
+                              className="p-1.5 rounded-md bg-purple-100 hover:bg-[#4c1d95] text-[#4c1d95] hover:text-white cursor-pointer transition-colors"
+                              title="কালেক্টর, পেমেন্ট ও মাসভিত্তিক হিসাব এন্ট্রি"
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           {onViewStatement && (
                             <button
                               type="button"
@@ -2095,6 +2195,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           >
                             <Edit className="w-3.5 h-3.5" />
                           </button>
+                          {isViewingCurrentMonth &&
+                            onResetClientBill &&
+                            (c.paidThisMonth > 0 ||
+                              viewCollections.some((r) => r.clientId === c.id) ||
+                              Boolean(c.paidUntilMonth)) && (
+                              <button
+                                type="button"
+                                onClick={() => setResetConfirmClient(c)}
+                                className="p-1.5 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-300 cursor-pointer transition-colors"
+                                title="বিল কালেকশন রিসেট করুন (আগের বকেয়া অবস্থায় ফিরবে)"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           <button
                             type="button"
                             onClick={() => onViewClientKYC(c)}
@@ -2312,15 +2426,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {selectedMonth} মাসের কালেকশন লগ ({filteredMonthlyCollections.length} টি · ৳{filteredCollectorTotal.toLocaleString('en-IN')})
                 </span>
               </div>
-              <div className="relative w-full sm:w-64">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={collectionSearch}
-                  onChange={(e) => setCollectionSearch(e.target.value)}
-                  placeholder="রশিদ, নাম বা কালেক্টর খুঁজুন..."
-                  className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={collectionSearch}
+                    onChange={(e) => setCollectionSearch(e.target.value)}
+                    placeholder="রশিদ, নাম বা কালেক্টর খুঁজুন..."
+                    className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                {filteredMonthlyCollections.length > 0 && onResetCollectionsBatch && (
+                  <button
+                    type="button"
+                    onClick={() => setBatchResetConfirmOpen(true)}
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>সব এন্ট্রি রিসেট ({filteredMonthlyCollections.length})</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2379,19 +2505,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="text-[11px] text-slate-500">বাকি: ৳{rec.newDueRemaining}</div>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => onViewReceipt(rec)}
-                        className="min-h-[40px] rounded-lg bg-slate-100 text-slate-800 border border-slate-200 font-semibold cursor-pointer"
+                        className="flex-1 min-w-[90px] min-h-[40px] rounded-lg bg-slate-100 text-slate-800 border border-slate-200 font-semibold cursor-pointer"
                       >
                         রশিদ দেখুন
                       </button>
+                      {onResetCollectionEntry && (
+                        <button
+                          type="button"
+                          onClick={() => setSingleResetConfirmReceipt(rec)}
+                          className="min-h-[40px] px-3 flex items-center justify-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-300 font-bold cursor-pointer transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>রিসেট</span>
+                        </button>
+                      )}
                       {onEditOrDeleteCollection && (
                         <button
                           type="button"
                           onClick={() => onEditOrDeleteCollection(rec)}
-                          className="min-h-[40px] flex items-center justify-center gap-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                          className="flex-1 min-w-[110px] min-h-[40px] flex items-center justify-center gap-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                           <span>এডিট / ডিলিট</span>
@@ -2451,6 +2587,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               স্লিপ
                             </button>
+                            {onResetCollectionEntry && (
+                              <button
+                                type="button"
+                                onClick={() => setSingleResetConfirmReceipt(rec)}
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-300 font-bold cursor-pointer transition-colors"
+                                title="এই কালেকশন এন্ট্রি রিসেট করুন"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>রিসেট</span>
+                              </button>
+                            )}
                             {onEditOrDeleteCollection && (
                               <button
                                 type="button"
@@ -2470,6 +2617,158 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* Client Monthly Bill Collection Reset Confirmation Modal */}
+      {resetConfirmClient && onResetClientBill && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setResetConfirmClient(null)}
+        >
+          <div
+            className="bg-white w-full max-w-md rounded-2xl border border-amber-300 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-amber-600 text-white px-5 py-3.5 flex items-center gap-2.5">
+              <RotateCcw className="w-5 h-5 shrink-0" />
+              <h3 className="text-sm font-black">বিল কালেকশন রিসেট নিশ্চিত করুন</h3>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <p className="leading-relaxed">
+                আপনি কি <strong className="text-slate-900">{resetConfirmClient.clientName}</strong>{' '}
+                (<span className="font-mono">{resetConfirmClient.id}</span>)-এর{' '}
+                <strong>{selectedMonth}</strong> মাসের বিল কালেকশন{' '}
+                <strong className="text-emerald-700">(৳{resetConfirmClient.paidThisMonth})</strong>{' '}
+                রিসেট করতে চান?
+              </p>
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-semibold leading-relaxed">
+                রিসেট করলে এই মাসের ভুল/আদায়কৃত রশিদ মুছে যাবে এবং গ্রাহক আবার আগের মতো বকেয়া অবস্থায় দেখাবে (পুনরায় বিল নেওয়া যাবে)।
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResetConfirmClient(null)}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = resetConfirmClient;
+                    setResetConfirmClient(null);
+                    onResetClientBill(target);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>হ্যাঁ, রিসেট করুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Single Collection Entry Reset Confirmation Modal */}
+      {singleResetConfirmReceipt && onResetCollectionEntry && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setSingleResetConfirmReceipt(null)}
+        >
+          <div
+            className="bg-white w-full max-w-md rounded-2xl border border-amber-300 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-amber-600 text-white px-5 py-3.5 flex items-center gap-2.5">
+              <RotateCcw className="w-5 h-5 shrink-0" />
+              <h3 className="text-sm font-black">কালেকশন এন্ট্রি রিসেট নিশ্চিত করুন</h3>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <p className="leading-relaxed">
+                আপনি কি <strong className="text-slate-900">{singleResetConfirmReceipt.clientName}</strong>{' '}
+                (<span className="font-mono">{singleResetConfirmReceipt.clientId}</span>)-এর রশিদ{' '}
+                <span className="font-mono font-bold">#{singleResetConfirmReceipt.id}</span>{' '}
+                (<strong className="text-emerald-700">৳{singleResetConfirmReceipt.amount}</strong> ·{' '}
+                {singleResetConfirmReceipt.collectorName}) রিসেট করতে চান?
+              </p>
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-semibold leading-relaxed">
+                রিসেট করলে এই রশিদটি মুছে যাবে, কালেক্টরের আদায়ের হিসাব থেকে বাদ পড়বে এবং গ্রাহকের বকেয়া ও পেইড-স্ট্যাটাস আগের অবস্থায় ফিরে যাবে।
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSingleResetConfirmReceipt(null)}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = singleResetConfirmReceipt;
+                    setSingleResetConfirmReceipt(null);
+                    onResetCollectionEntry(target);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>হ্যাঁ, রিসেট করুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Collection Entries Reset Confirmation Modal */}
+      {batchResetConfirmOpen && onResetCollectionsBatch && filteredMonthlyCollections.length > 0 && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setBatchResetConfirmOpen(false)}
+        >
+          <div
+            className="bg-white w-full max-w-md rounded-2xl border border-rose-300 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-rose-600 text-white px-5 py-3.5 flex items-center gap-2.5">
+              <RotateCcw className="w-5 h-5 shrink-0" />
+              <h3 className="text-sm font-black">সব ফিল্টার করা কালেকশন এন্ট্রি রিসেট করুন</h3>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <p className="leading-relaxed">
+                আপনি কি <strong>{selectedMonth}</strong> মাসের তালিকাভুক্ত{' '}
+                <strong className="text-rose-700">{filteredMonthlyCollections.length}টি</strong> কালেকশন এন্ট্রি{' '}
+                (<strong className="text-emerald-700">মোট ৳{filteredCollectorTotal.toLocaleString('en-IN')}</strong>)
+                একসাথে রিসেট করতে চান?
+              </p>
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 font-semibold leading-relaxed">
+                সতর্কতা: তালিকাভুক্ত সব রশিদ মুছে যাবে, সংশ্লিষ্ট কালেক্টরদের আদায়ের হিসাব থেকে বাদ পড়বে এবং গ্রাহকদের বকেয়া আগের অবস্থায় ফিরে যাবে।
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setBatchResetConfirmOpen(false)}
+                  className="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targets = filteredMonthlyCollections.slice();
+                    setBatchResetConfirmOpen(false);
+                    onResetCollectionsBatch(targets);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>হ্যাঁ, সবগুলো রিসেট করুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

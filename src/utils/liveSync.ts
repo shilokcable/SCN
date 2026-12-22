@@ -1,10 +1,11 @@
-import { AppSyncState } from '../types/isp';
+import { AppSyncState, BusinessLine, Client, CollectionRecord } from '../types/isp';
 import { flushAutoBackupToGasOnHide, scheduleAutoBackupToGas } from './gasSync';
 import { mergeAppSyncStates } from './stateMerge';
 import {
   applyRemoteStateSnapshot,
   clearPendingLocalMutation,
   exportFullStateSnapshot,
+  getCollections,
   getLastLocalMutationAt,
   hasMeaningfulLocalData,
   hasPendingLocalMutation,
@@ -12,6 +13,14 @@ import {
 } from './storage';
 
 const CLIENT_ID_KEY = 'scn_live_client_id';
+const PENDING_DELTA_QUEUE_KEY = 'scn_pending_delta_collections_v1';
+
+interface PendingDeltaItem {
+  businessLine: BusinessLine;
+  receipt: CollectionRecord;
+  client?: Client;
+  queuedAt: number;
+}
 
 function getClientInstanceId(): string {
   try {
@@ -30,12 +39,17 @@ const clientInstanceId = getClientInstanceId();
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let heartbeatTimer: number | null = null;
+let pollTimer: number | null = null;
 let retryTimer: number | null = null;
 let currentServerVersion = 0;
 let pushTimer: number | null = null;
 let isStopped = false;
 let lastPushedAt = 0;
+let lastVersionCheckAt = 0;
 let isPushing = false;
+let isPulling = false;
+let isCheckingVersion = false;
+let isFlushingDeltas = false;
 let needsFollowupPush = false;
 let latestMutationSeq = 0;
 let listenersBound = false;
@@ -43,11 +57,52 @@ let listenersBound = false;
 type RemoteUpdateHandler = (state: AppSyncState, version: number) => void;
 let onRemoteUpdateCb: RemoteUpdateHandler | null = null;
 
+function readPendingDeltaQueue(): PendingDeltaItem[] {
+  try {
+    const raw = localStorage.getItem(PENDING_DELTA_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingDeltaItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingDeltaQueue(items: PendingDeltaItem[]): void {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(PENDING_DELTA_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_DELTA_QUEUE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function enqueuePendingDelta(item: PendingDeltaItem): void {
+  const existing = readPendingDeltaQueue().filter((x) => x?.receipt?.id !== item.receipt.id);
+  existing.push(item);
+  writePendingDeltaQueue(existing);
+}
+
+function removePendingDelta(receiptId: string): void {
+  const existing = readPendingDeltaQueue();
+  const next = existing.filter((x) => x?.receipt?.id !== receiptId);
+  if (next.length !== existing.length) {
+    writePendingDeltaQueue(next);
+  }
+}
+
 function countStateClients(state?: Partial<AppSyncState> | null): number {
   if (!state) return 0;
   const wifiCount = Array.isArray(state.wifi?.clients) ? state.wifi.clients.length : 0;
   const dishCount = Array.isArray(state.dish?.clients) ? state.dish.clients.length : 0;
   return wifiCount + dishCount;
+}
+
+function countLocalCollections(): number {
+  return getCollections('wifi').length + getCollections('dish').length;
 }
 
 function stateHasMeaningfulContent(state?: Partial<AppSyncState> | null): boolean {
@@ -123,17 +178,120 @@ function buildWsUrl(): string {
   return `${proto}//${window.location.host}/ws`;
 }
 
-function scheduleRetryPush(delayMs = 3000): void {
+function scheduleRetryPush(delayMs = 2500): void {
   if (isStopped || typeof window === 'undefined') return;
   if (retryTimer !== null) {
     window.clearTimeout(retryTimer);
   }
   retryTimer = window.setTimeout(() => {
     retryTimer = null;
-    if (!isStopped && hasPendingLocalMutation()) {
+    if (isStopped) return;
+    if (readPendingDeltaQueue().length > 0) {
+      void flushPendingCollectionDeltas(false);
+    }
+    if (hasPendingLocalMutation()) {
       void pushStateToServer();
     }
   }, delayMs);
+}
+
+/**
+ * Fast, <2KB keepalive-safe collection sync so mobile collectors switching apps
+ * or locking their screen immediately after collecting never drop their receipt.
+ */
+export async function pushCollectionDeltaToServer(
+  receipt: CollectionRecord,
+  client: Client | undefined,
+  businessLine: BusinessLine
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  enqueuePendingDelta({
+    businessLine,
+    receipt,
+    client,
+    queuedAt: Date.now(),
+  });
+
+  try {
+    const payload = JSON.stringify({
+      businessLine,
+      receipt,
+      client,
+      sourceClientId: clientInstanceId,
+    });
+    const canKeepalive = payload.length < 60000;
+    const res = await fetch('/api/sync/collection', {
+      method: 'POST',
+      cache: 'no-store',
+      ...(canKeepalive ? { keepalive: true } : {}),
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    if (!res.ok) {
+      scheduleRetryPush(2500);
+      return false;
+    }
+    const data = (await res.json()) as { ok?: boolean; version?: number };
+    if (data.ok) {
+      removePendingDelta(receipt.id);
+      if (typeof data.version === 'number') {
+        currentServerVersion = Math.max(currentServerVersion, data.version);
+      }
+      lastPushedAt = Date.now();
+      return true;
+    }
+    scheduleRetryPush(2500);
+    return false;
+  } catch {
+    scheduleRetryPush(2500);
+    return false;
+  }
+}
+
+export async function flushPendingCollectionDeltas(useKeepalive = false): Promise<void> {
+  if (typeof window === 'undefined' || isFlushingDeltas) return;
+  const queue = readPendingDeltaQueue();
+  if (queue.length === 0) return;
+
+  isFlushingDeltas = true;
+  try {
+    for (const item of queue) {
+      if (!item?.receipt?.id) continue;
+      const payload = JSON.stringify({
+        businessLine: item.businessLine,
+        receipt: item.receipt,
+        client: item.client,
+        sourceClientId: clientInstanceId,
+      });
+      const allowKeepalive = useKeepalive && payload.length < 60000;
+      const req = fetch('/api/sync/collection', {
+        method: 'POST',
+        cache: 'no-store',
+        ...(allowKeepalive ? { keepalive: true } : {}),
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as { ok?: boolean; version?: number };
+          if (data.ok) {
+            removePendingDelta(item.receipt.id);
+            if (typeof data.version === 'number') {
+              currentServerVersion = Math.max(currentServerVersion, data.version);
+            }
+            lastPushedAt = Date.now();
+          }
+        })
+        .catch(() => {
+          // keep in queue for next retry
+        });
+      if (!useKeepalive) {
+        await req;
+      }
+    }
+  } finally {
+    isFlushingDeltas = false;
+  }
 }
 
 export async function pullServerState(applyLocal = true): Promise<{
@@ -141,13 +299,17 @@ export async function pullServerState(applyLocal = true): Promise<{
   version: number;
   state: AppSyncState | null;
 }> {
-  if (applyLocal && (hasPendingLocalMutation() || isPushing)) {
-    // Local unsynced edits exist; push them to the server instead of overwriting local storage
-    void pushStateToServer();
+  if (isPulling) {
     return { ok: true, version: currentServerVersion, state: null };
   }
+  isPulling = true;
 
   try {
+    if (readPendingDeltaQueue().length > 0) {
+      await flushPendingCollectionDeltas(false);
+    }
+
+    const hadPendingBeforePull = hasPendingLocalMutation();
     const res = await fetch('/api/sync/state', { cache: 'no-store' });
     if (!res.ok) return { ok: false, version: currentServerVersion, state: null };
     const data = (await res.json()) as {
@@ -158,20 +320,16 @@ export async function pullServerState(applyLocal = true): Promise<{
     const version = typeof data.version === 'number' ? data.version : 0;
     if (version > 0 && data.state) {
       if (applyLocal) {
-        if (hasPendingLocalMutation() || isPushing) {
-          void pushStateToServer();
-          return { ok: true, version: currentServerVersion, state: null };
-        }
         const check = reconcileRemoteWithLocal(data.state);
         if (check.action === 'reject_push_local' || !check.stateToApply) {
           // Local device holds richer/newer data than server (e.g. after server restart or publish)
           void pushStateToServer({ isSeed: false });
           return { ok: true, version: currentServerVersion, state: null };
         }
-        currentServerVersion = version;
+        currentServerVersion = Math.max(currentServerVersion, version);
         applyRemoteStateSnapshot(check.stateToApply);
         onRemoteUpdateCb?.(check.stateToApply, version);
-        if (check.shouldPushMergedBack) {
+        if (check.shouldPushMergedBack || hadPendingBeforePull || hasPendingLocalMutation()) {
           markLocalMutation();
           void pushStateToServer({ isSeed: false });
         }
@@ -187,6 +345,57 @@ export async function pullServerState(applyLocal = true): Promise<{
     return { ok: true, version: 0, state: null };
   } catch {
     return { ok: false, version: currentServerVersion, state: null };
+  } finally {
+    isPulling = false;
+  }
+}
+
+/**
+ * Lightweight poll check against /api/sync/version (<150 bytes).
+ * Ensures missed/dropped WebSocket messages on mobile devices are automatically caught within seconds.
+ */
+export async function checkServerVersionAndPull(force = false): Promise<boolean> {
+  if (isStopped || typeof window === 'undefined' || isCheckingVersion) return false;
+  const now = Date.now();
+  if (!force && now - lastVersionCheckAt < 2500) return false;
+  lastVersionCheckAt = now;
+  isCheckingVersion = true;
+
+  try {
+    if (readPendingDeltaQueue().length > 0) {
+      await flushPendingCollectionDeltas(false);
+    }
+
+    const res = await fetch('/api/sync/version', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      version?: number;
+      collectionsCount?: number;
+      clientsCount?: number;
+    };
+    if (!data.ok) return false;
+    const serverVer = typeof data.version === 'number' ? data.version : 0;
+    const serverCols = typeof data.collectionsCount === 'number' ? data.collectionsCount : -1;
+    const localCols = countLocalCollections();
+
+    if (
+      serverVer > currentServerVersion ||
+      (serverVer > 0 && serverCols > localCols) ||
+      (force && serverVer > 0 && serverVer !== currentServerVersion)
+    ) {
+      await pullServerState(true);
+      return true;
+    }
+
+    if (hasPendingLocalMutation() && !isPushing) {
+      void pushStateToServer();
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    isCheckingVersion = false;
   }
 }
 
@@ -200,6 +409,10 @@ export async function pushStateToServer(options?: { isSeed?: boolean }): Promise
   let overallOk = false;
 
   try {
+    if (readPendingDeltaQueue().length > 0) {
+      await flushPendingCollectionDeltas(false);
+    }
+
     do {
       needsFollowupPush = false;
       const seqAtStart = latestMutationSeq;
@@ -218,7 +431,7 @@ export async function pushStateToServer(options?: { isSeed?: boolean }): Promise
           }),
         });
         if (!res.ok) {
-          scheduleRetryPush(3000);
+          scheduleRetryPush(2500);
           overallOk = false;
           break;
         }
@@ -231,7 +444,7 @@ export async function pushStateToServer(options?: { isSeed?: boolean }): Promise
           state?: AppSyncState;
         };
         if (typeof data.version === 'number') {
-          currentServerVersion = data.version;
+          currentServerVersion = Math.max(currentServerVersion, data.version);
         }
         if ((data.skippedSeed || data.skippedEmptyOverwrite) && data.state) {
           if (!hasPendingLocalMutation()) {
@@ -252,8 +465,10 @@ export async function pushStateToServer(options?: { isSeed?: boolean }): Promise
         } else if (data.ok) {
           clearPendingLocalMutation(mutationTsAtStart);
           if (data.merged && data.state) {
-            applyRemoteStateSnapshot(data.state);
-            onRemoteUpdateCb?.(data.state, currentServerVersion);
+            const check = reconcileRemoteWithLocal(data.state);
+            const resolvedState = check.stateToApply || data.state;
+            applyRemoteStateSnapshot(resolvedState);
+            onRemoteUpdateCb?.(resolvedState, currentServerVersion);
           }
           scheduleAutoBackupToGas(450);
         }
@@ -265,7 +480,7 @@ export async function pushStateToServer(options?: { isSeed?: boolean }): Promise
           needsFollowupPush = true;
         }
       } catch {
-        scheduleRetryPush(3000);
+        scheduleRetryPush(2500);
         overallOk = false;
         break;
       }
@@ -283,6 +498,12 @@ export function flushPushStateToServerKeepalive(): void {
     window.clearTimeout(pushTimer);
     pushTimer = null;
   }
+
+  // Always flush <2KB delta receipts with keepalive FIRST so mobile app switches never lose collections
+  if (readPendingDeltaQueue().length > 0) {
+    void flushPendingCollectionDeltas(true);
+  }
+
   if (!hasPendingLocalMutation()) return;
 
   try {
@@ -305,12 +526,21 @@ export function flushPushStateToServerKeepalive(): void {
     })
       .then(async (res) => {
         if (!res.ok) return;
-        const data = (await res.json()) as { ok?: boolean; version?: number };
+        const data = (await res.json()) as {
+          ok?: boolean;
+          version?: number;
+          merged?: boolean;
+          state?: AppSyncState;
+        };
         if (data.ok) {
           if (typeof data.version === 'number') {
             currentServerVersion = Math.max(currentServerVersion, data.version);
           }
           clearPendingLocalMutation(mutationTsAtStart);
+          if (data.merged && data.state) {
+            applyRemoteStateSnapshot(data.state);
+            onRemoteUpdateCb?.(data.state, currentServerVersion);
+          }
           lastPushedAt = Date.now();
           scheduleAutoBackupToGas(300);
         }
@@ -328,6 +558,9 @@ export async function flushPushStateToServerNow(): Promise<boolean> {
   if (pushTimer !== null) {
     window.clearTimeout(pushTimer);
     pushTimer = null;
+  }
+  if (readPendingDeltaQueue().length > 0) {
+    await flushPendingCollectionDeltas(false);
   }
   if (!hasPendingLocalMutation() && !hasMeaningfulLocalData()) return true;
   if (!hasPendingLocalMutation() && currentServerVersion > 0) return true;
@@ -363,8 +596,13 @@ function connectWebSocket(): void {
         }
       }, 25000);
 
+      if (readPendingDeltaQueue().length > 0) {
+        void flushPendingCollectionDeltas(false);
+      }
       if (hasPendingLocalMutation()) {
         void pushStateToServer();
+      } else {
+        void checkServerVersionAndPull();
       }
     };
 
@@ -377,40 +615,55 @@ function connectWebSocket(): void {
           state?: AppSyncState;
         };
 
+        if (msg.type === 'pong') {
+          const pongVer = typeof msg.version === 'number' ? msg.version : 0;
+          if (pongVer > currentServerVersion) {
+            void pullServerState(true);
+          }
+          return;
+        }
+
+        if (msg.type === 'state:version') {
+          const incomingVersion = typeof msg.version === 'number' ? msg.version : 0;
+          if (incomingVersion > currentServerVersion) {
+            void pullServerState(true);
+          }
+          return;
+        }
+
         if ((msg.type === 'state:updated' || msg.type === 'state:init') && msg.state) {
           const incomingVersion = typeof msg.version === 'number' ? msg.version : 0;
+          const hadPending = hasPendingLocalMutation();
 
-          // Never overwrite unsynced local mutations with server state
-          if (hasPendingLocalMutation() || isPushing) {
-            void pushStateToServer();
+          if (msg.type === 'state:init' && incomingVersion <= currentServerVersion && currentServerVersion > 0 && !hadPending) {
             return;
           }
 
-          if (msg.type === 'state:init' && incomingVersion <= currentServerVersion && currentServerVersion > 0) {
-            return;
-          }
-
-          if (msg.sourceClientId === clientInstanceId && incomingVersion <= currentServerVersion) {
+          if (msg.sourceClientId === clientInstanceId && incomingVersion <= currentServerVersion && !hadPending) {
             return;
           }
           // Ignore echo of our own very recent push unless server version jumped
-          if (msg.sourceClientId === clientInstanceId && Date.now() - lastPushedAt < 1500) {
+          if (msg.sourceClientId === clientInstanceId && Date.now() - lastPushedAt < 1500 && !hadPending) {
             currentServerVersion = Math.max(currentServerVersion, incomingVersion);
             return;
           }
 
-          // Merge instead of overwriting populated local state with an empty/stale server snapshot
+          // Non-destructive merge works even if local mutations are pending (never lose either device's collections)
           const check = reconcileRemoteWithLocal(msg.state);
           if (check.action === 'reject_push_local' || !check.stateToApply) {
             void pushStateToServer({ isSeed: false });
             return;
           }
 
-          if (incomingVersion > currentServerVersion || (incomingVersion >= currentServerVersion && msg.type === 'state:updated')) {
-            currentServerVersion = incomingVersion;
+          if (
+            incomingVersion > currentServerVersion ||
+            (incomingVersion >= currentServerVersion && msg.type === 'state:updated') ||
+            hadPending
+          ) {
+            currentServerVersion = Math.max(currentServerVersion, incomingVersion);
             applyRemoteStateSnapshot(check.stateToApply);
             onRemoteUpdateCb?.(check.stateToApply, incomingVersion);
-            if (check.shouldPushMergedBack) {
+            if (check.shouldPushMergedBack || hadPending) {
               markLocalMutation();
               void pushStateToServer({ isSeed: false });
             }
@@ -450,22 +703,32 @@ const handleForeground = () => {
     return;
   }
   if (document.visibilityState === 'visible') {
-    if (hasPendingLocalMutation()) {
-      void pushStateToServer();
-    } else {
-      void pullServerState(true);
+    if (readPendingDeltaQueue().length > 0) {
+      void flushPendingCollectionDeltas(false);
     }
+    void checkServerVersionAndPull(true);
     connectWebSocket();
   }
 };
 
+const handleWindowFocus = () => {
+  if (isStopped) return;
+  if (readPendingDeltaQueue().length > 0) {
+    void flushPendingCollectionDeltas(false);
+  }
+  void checkServerVersionAndPull();
+  connectWebSocket();
+};
+
 const handleOnline = () => {
   if (isStopped) return;
+  if (readPendingDeltaQueue().length > 0) {
+    void flushPendingCollectionDeltas(false);
+  }
   if (hasPendingLocalMutation()) {
     void pushStateToServer();
-  } else {
-    void pullServerState(true);
   }
+  void checkServerVersionAndPull(true);
   connectWebSocket();
 };
 
@@ -478,7 +741,12 @@ export async function startLiveSync(onRemoteUpdate: RemoteUpdateHandler): Promis
   isStopped = false;
   onRemoteUpdateCb = onRemoteUpdate;
 
-  // 1. If device has unpushed local mutations (e.g., offline edit before reload), push them FIRST
+  // Flush any leftover fast collection deltas saved before app closed
+  if (readPendingDeltaQueue().length > 0) {
+    await flushPendingCollectionDeltas(false);
+  }
+
+  // 1. If device has unpushed local mutations (e.g., offline edit before reload), push & merge them FIRST
   if (hasPendingLocalMutation() && hasMeaningfulLocalData()) {
     await pushStateToServer();
   } else {
@@ -492,10 +760,21 @@ export async function startLiveSync(onRemoteUpdate: RemoteUpdateHandler): Promis
   // 2. Open WebSocket channel for real-time updates
   connectWebSocket();
 
-  // 3. Bind foreground / online / unload handlers once
+  // 3. Periodic lightweight version poll fallback (10s while tab/app is visible)
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+  }
+  pollTimer = window.setInterval(() => {
+    if (!isStopped && document.visibilityState === 'visible') {
+      void checkServerVersionAndPull();
+    }
+  }, 10000);
+
+  // 4. Bind foreground / focus / online / unload handlers once
   if (!listenersBound && typeof window !== 'undefined') {
     listenersBound = true;
     document.addEventListener('visibilitychange', handleForeground);
+    window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('online', handleOnline);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handlePageHide);
@@ -512,6 +791,10 @@ export function stopLiveSync(): void {
     window.clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
   if (retryTimer !== null) {
     window.clearTimeout(retryTimer);
     retryTimer = null;
@@ -519,6 +802,7 @@ export function stopLiveSync(): void {
   if (listenersBound && typeof window !== 'undefined') {
     listenersBound = false;
     document.removeEventListener('visibilitychange', handleForeground);
+    window.removeEventListener('focus', handleWindowFocus);
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('beforeunload', handlePageHide);

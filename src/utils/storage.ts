@@ -23,13 +23,20 @@ import {
   PortalPasswords,
   RouterConfig,
   UserRole,
+  WebsitePackageItem,
+  WebsitePosterItem,
+  WebsiteSettings,
   WhatsAppConfig,
 } from '../types/isp';
 import {
   compareMonths,
+  formatSerialToMonth,
   getCalendarCurrentMonthBn,
+  getDhakaDateStr,
   getExpectedBillingMonthBn,
   getNextMonthName,
+  parseMonthToSerial,
+  toBanglaDigits,
 } from './months';
 
 const WIFI_STORAGE_KEYS = {
@@ -61,6 +68,7 @@ const SHARED_STORAGE_KEYS = {
   PASSWORDS: 'scn_isp_portal_passwords_v1',
   COLLECTORS: 'scn_isp_collectors_v2',
   WHATSAPP_CONFIG: 'scn_whatsapp_config_v1',
+  WEBSITE_SETTINGS: 'scn_isp_website_settings_v1',
   NOTICES: 'scn_isp_notices_v1',
   INVENTORY: 'scn_isp_inventory_v1',
   INVENTORY_LOGS: 'scn_isp_inventory_logs_v1',
@@ -837,6 +845,8 @@ export function updateCollectionRecord(
     paidUntilMonth?: string;
     settleRemainingDue?: boolean;
     notes?: string;
+    collectorId?: string;
+    collectorName?: string;
   },
   business: BusinessLine = 'wifi'
 ): { success: boolean; message: string; receipt?: CollectionRecord } {
@@ -883,10 +893,15 @@ export function updateCollectionRecord(
     ? 0
     : Math.max(0, newAmount - totalDueAtPayment);
 
+  const nextCollectorId = data.collectorId?.trim() || oldRecord.collectorId;
+  const nextCollectorName = data.collectorName?.trim() || oldRecord.collectorName;
+
   const updatedRecord: CollectionRecord = {
     ...oldRecord,
     amount: newAmount,
     method: data.method || oldRecord.method,
+    collectorId: nextCollectorId,
+    collectorName: nextCollectorName,
     transactionId:
       data.transactionId !== undefined
         ? data.transactionId.trim() || undefined
@@ -916,6 +931,9 @@ export function updateCollectionRecord(
     }
     if (data.paidUntilMonth !== undefined) {
       client.paidUntilMonth = paidUntilMonth;
+    }
+    if (nextCollectorName && collections[0]?.id === updatedRecord.id) {
+      client.lastPaymentCollector = nextCollectorName;
     }
     client.updatedAt = Date.now();
     clients[clientIndex] = client;
@@ -951,9 +969,24 @@ export function deleteCollectionRecord(
   if (clientIndex !== -1) {
     const client = { ...clients[clientIndex] };
     const effectiveBill = getEffectiveMonthlyBill(client);
-    client.paidThisMonth = Math.max(0, (client.paidThisMonth || 0) - target.amount);
+    const activeMonth = getCurrentMonth(business);
+    const isAdminLedgerEntry = Boolean(
+      target.notes?.includes('অ্যাডমিন প্যানেল এন্ট্রি') ||
+        target.notes?.includes('আগের হিসাব')
+    );
 
-    if (target.previousDueBeforePayment !== undefined && target.settledWithDiscount && client.previousDue === 0) {
+    if (target.month === activeMonth || (client.paidThisMonth || 0) >= target.amount) {
+      client.paidThisMonth = Math.max(0, (client.paidThisMonth || 0) - target.amount);
+    }
+
+    if (isAdminLedgerEntry && target.previousDueBeforePayment !== undefined) {
+      client.previousDue = target.previousDueBeforePayment;
+      client.advanceBalance = 0;
+    } else if (
+      target.previousDueBeforePayment !== undefined &&
+      target.settledWithDiscount &&
+      client.previousDue === 0
+    ) {
       client.previousDue = target.previousDueBeforePayment;
     } else if (
       target.settledWithDiscount &&
@@ -967,17 +1000,19 @@ export function deleteCollectionRecord(
       client.paidUntilMonth = undefined;
     }
 
-    const latestRemainingForClient = remainingCollections.find(
-      (c) => c.clientId === client.id && c.month === target.month
-    );
+    const latestRemainingForClient = remainingCollections.find((c) => c.clientId === client.id);
     if (latestRemainingForClient) {
       client.lastPaymentDate = latestRemainingForClient.date.slice(0, 10);
       client.lastPaymentCollector = latestRemainingForClient.collectorName;
+      if (!client.paidUntilMonth && latestRemainingForClient.paidUntilMonth) {
+        client.paidUntilMonth = latestRemainingForClient.paidUntilMonth;
+      }
     } else {
       client.lastPaymentDate = undefined;
       client.lastPaymentCollector = undefined;
     }
 
+    client.currentMonthBill = getEffectiveMonthlyBillForMonth(client, activeMonth);
     client.updatedAt = Date.now();
     clients[clientIndex] = client;
     saveClients(clients, business);
@@ -985,8 +1020,461 @@ export function deleteCollectionRecord(
 
   return {
     success: true,
-    message: `${target.clientName}-এর ভুল এন্ট্রি (${target.id}, ৳${target.amount}) ডিলিট করা হয়েছে। এখন পুনরায় এন্ট্রি নেওয়া যাবে।`,
+    message: `${target.clientName}-এর কালেকশন এন্ট্রি (${target.id}, ৳${target.amount}) রিসেট / ডিলিট করা হয়েছে।`,
     deletedRecord: target,
+  };
+}
+
+export function resetClientMonthlyCollection(
+  clientId: string,
+  month: string,
+  business: BusinessLine = 'wifi',
+  options?: { includeAllMonths?: boolean }
+): {
+  success: boolean;
+  message: string;
+  deletedCount: number;
+  removedAmount: number;
+  updatedClient?: Client;
+} {
+  const clients = getClients(business);
+  const clientIndex = clients.findIndex((c) => c.id === clientId);
+  if (clientIndex === -1) {
+    return { success: false, message: 'গ্রাহক খুঁজে পাওয়া যায়নি।', deletedCount: 0, removedAmount: 0 };
+  }
+
+  const client = { ...clients[clientIndex] };
+  const collections = getCollections(business);
+  const targetReceipts = collections
+    .filter((c) =>
+      options?.includeAllMonths
+        ? c.clientId === clientId
+        : c.clientId === clientId && c.month === month
+    )
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+  if (
+    targetReceipts.length === 0 &&
+    (client.paidThisMonth || 0) <= 0 &&
+    !client.paidUntilMonth
+  ) {
+    return {
+      success: false,
+      message: `${client.clientName}-এর রিসেট করার মতো কোনো কালেকশন এন্ট্রি নেই।`,
+      deletedCount: 0,
+      removedAmount: 0,
+    };
+  }
+
+  const targetIds = new Set(targetReceipts.map((r) => r.id));
+  const remainingCollections = collections.filter((c) => !targetIds.has(c.id));
+  targetReceipts.forEach((r) => recordDeletedId('collections', r.id));
+  saveCollections(remainingCollections, business);
+
+  const editRequests = getEditRequests(business).filter((req) => !targetIds.has(req.receiptId));
+  saveEditRequests(editRequests, business);
+
+  const removedAmount = targetReceipts.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+  const earliest = targetReceipts[0];
+
+  client.paidThisMonth = 0;
+  client.advanceBalance = 0;
+
+  if (earliest) {
+    const anyAdminLedger = targetReceipts.some(
+      (r) =>
+        r.notes?.includes('অ্যাডমিন প্যানেল এন্ট্রি') || r.notes?.includes('আগের হিসাব')
+    );
+    const anySettledDiscount = targetReceipts.some((r) => r.settledWithDiscount || r.paidUntilMonth);
+    if (
+      earliest.previousDueBeforePayment !== undefined &&
+      (anyAdminLedger || (anySettledDiscount && (client.previousDue || 0) === 0))
+    ) {
+      client.previousDue = earliest.previousDueBeforePayment;
+    }
+    if (
+      client.paidUntilMonth &&
+      (options?.includeAllMonths ||
+        targetReceipts.some((r) => r.paidUntilMonth && r.paidUntilMonth === client.paidUntilMonth))
+    ) {
+      client.paidUntilMonth = undefined;
+    }
+  } else if (options?.includeAllMonths) {
+    client.paidUntilMonth = undefined;
+  }
+
+  if (options?.includeAllMonths) {
+    client.billingLedgerNote = undefined;
+  }
+
+  const effectiveBill = getEffectiveMonthlyBillForMonth(client, month);
+  client.currentMonthBill = effectiveBill;
+
+  const prevReceipt = remainingCollections.find((c) => c.clientId === clientId);
+  if (prevReceipt) {
+    client.lastPaymentDate = prevReceipt.date.slice(0, 10);
+    client.lastPaymentCollector = prevReceipt.collectorName;
+  } else {
+    client.lastPaymentDate = undefined;
+    client.lastPaymentCollector = undefined;
+  }
+
+  client.updatedAt = Date.now();
+  clients[clientIndex] = client;
+  saveClients(clients, business);
+
+  return {
+    success: true,
+    message: `${client.clientName}-এর কালেকশন এন্ট্রি রিসেট হয়েছে (${targetReceipts.length}টি রশিদ বাদ, ৳${removedAmount || 0})।`,
+    deletedCount: targetReceipts.length,
+    removedAmount,
+    updatedClient: client,
+  };
+}
+
+export function resetCollectionsBatch(
+  receiptIds: string[],
+  business: BusinessLine = 'wifi'
+): { success: boolean; message: string; deletedCount: number; totalRemovedAmount: number } {
+  const uniqueIds = Array.from(new Set(receiptIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return {
+      success: false,
+      message: 'রিসেট করার মতো কোনো কালেকশন এন্ট্রি পাওয়া যায়নি।',
+      deletedCount: 0,
+      totalRemovedAmount: 0,
+    };
+  }
+
+  let deletedCount = 0;
+  let totalRemovedAmount = 0;
+  for (const id of uniqueIds) {
+    const res = deleteCollectionRecord(id, business);
+    if (res.success && res.deletedRecord) {
+      deletedCount++;
+      totalRemovedAmount += Number(res.deletedRecord.amount) || 0;
+    }
+  }
+
+  return {
+    success: deletedCount > 0,
+    message:
+      deletedCount > 0
+        ? `${deletedCount}টি কালেকশন এন্ট্রি (মোট ৳${totalRemovedAmount.toLocaleString()}) রিসেট করা হয়েছে।`
+        : 'কোনো কালেকশন এন্ট্রি রিসেট করা যায়নি।',
+    deletedCount,
+    totalRemovedAmount,
+  };
+}
+
+export type MonthLedgerCellState = 'paid' | 'on' | 'off';
+
+export interface AdminClientLedgerInput {
+  clientId: string;
+  businessLine: BusinessLine;
+  activeMonth: string;
+  startMonth: string;
+  monthStates: Record<string, MonthLedgerCellState>;
+  paidUntilMonth?: string;
+  paymentAmount: number;
+  collectorId: string;
+  collectorName: string;
+  paymentMethod: 'Cash' | 'bKash' | 'Nagad' | 'Bank';
+  transactionId?: string;
+  recordAsCurrentMonth: boolean;
+  paymentDate?: string;
+  notes?: string;
+  assignedCollectorId?: string;
+}
+
+export interface ClientMonthLedgerPreview {
+  orderedMonths: string[];
+  effectiveStates: Record<string, MonthLedgerCellState>;
+  offMonths: string[];
+  pastUnpaidOnMonths: string[];
+  paidMonths: string[];
+  currentMonthState: MonthLedgerCellState;
+  netMonthly: number;
+  pastUnpaidDue: number;
+  currentMonthBillPreview: number;
+  expectedRemainingDue: number;
+  computedPreviousDue: number;
+  computedPaidThisMonth: number;
+  computedAdvanceBalance: number;
+  billingLedgerNote: string;
+}
+
+export function computeClientMonthLedgerPreview(
+  client: Client,
+  params: {
+    activeMonth: string;
+    startMonth: string;
+    monthStates: Record<string, MonthLedgerCellState>;
+    paidUntilMonth?: string;
+    paymentAmount: number;
+    recordAsCurrentMonth: boolean;
+  }
+): ClientMonthLedgerPreview {
+  const netMonthly = Math.max(0, (client.monthlyFee || 0) - getClientDiscountAmount(client));
+  const activeSerial = parseMonthToSerial(params.activeMonth) ?? 2026 * 12 + 10;
+  const rawStartSerial = parseMonthToSerial(params.startMonth) ?? activeSerial;
+  const startSerial = Math.min(rawStartSerial, activeSerial);
+  const cleanPaidUntil = params.paidUntilMonth?.trim() || '';
+  const paidUntilSerial = cleanPaidUntil ? parseMonthToSerial(cleanPaidUntil) : null;
+  const maxSerial = Math.max(activeSerial, paidUntilSerial ?? activeSerial);
+
+  const orderedMonths: string[] = [];
+  const effectiveStates: Record<string, MonthLedgerCellState> = {};
+
+  for (let s = startSerial; s <= maxSerial; s++) {
+    const label = formatSerialToMonth(s);
+    orderedMonths.push(label);
+    const raw = params.monthStates[label] || 'on';
+    if (raw === 'off') {
+      effectiveStates[label] = 'off';
+    } else if (paidUntilSerial !== null && s <= paidUntilSerial) {
+      effectiveStates[label] = 'paid';
+    } else {
+      effectiveStates[label] = raw;
+    }
+  }
+
+  const offMonths = orderedMonths.filter((m) => effectiveStates[m] === 'off');
+  const paidMonths = orderedMonths.filter((m) => effectiveStates[m] === 'paid');
+  const pastUnpaidOnMonths = orderedMonths.filter((m) => {
+    const s = parseMonthToSerial(m);
+    return s !== null && s < activeSerial && effectiveStates[m] === 'on';
+  });
+  const currentMonthState: MonthLedgerCellState = effectiveStates[params.activeMonth] || 'on';
+
+  const pastUnpaidDue = pastUnpaidOnMonths.length * netMonthly;
+  const currentMonthBillPreview = currentMonthState === 'on' ? netMonthly : 0;
+  const baseExpectedDue = pastUnpaidDue + currentMonthBillPreview;
+
+  const cleanPayment = Math.max(0, Math.round(params.paymentAmount || 0));
+  const existingPaidThisMonth = Math.max(0, client.paidThisMonth || 0);
+
+  let computedPreviousDue = pastUnpaidDue;
+  let computedPaidThisMonth = existingPaidThisMonth;
+  let computedAdvanceBalance = 0;
+  let expectedRemainingDue = baseExpectedDue;
+
+  if (cleanPayment > 0) {
+    if (paidUntilSerial !== null) {
+      if (params.recordAsCurrentMonth) {
+        const totalPaidNow = existingPaidThisMonth + cleanPayment;
+        computedPaidThisMonth = totalPaidNow;
+        if (paidUntilSerial < activeSerial) {
+          computedPreviousDue = pastUnpaidDue + cleanPayment;
+        } else if (paidUntilSerial === activeSerial) {
+          const curBill = currentMonthState === 'off' ? 0 : netMonthly;
+          computedPreviousDue = pastUnpaidDue + Math.max(0, totalPaidNow - curBill);
+        } else {
+          computedPreviousDue = pastUnpaidDue;
+        }
+      } else {
+        computedPreviousDue = pastUnpaidDue;
+      }
+      expectedRemainingDue = baseExpectedDue;
+    } else if (params.recordAsCurrentMonth) {
+      const totalPaidNow = existingPaidThisMonth + cleanPayment;
+      computedPaidThisMonth = totalPaidNow;
+      computedPreviousDue = pastUnpaidDue;
+      const totalOwedBeforeCredit = pastUnpaidDue + currentMonthBillPreview;
+      computedAdvanceBalance = Math.max(0, totalPaidNow - totalOwedBeforeCredit);
+      expectedRemainingDue = Math.max(0, totalOwedBeforeCredit - totalPaidNow);
+    } else {
+      const settledPast = Math.min(pastUnpaidDue, cleanPayment);
+      const excessAfterPast = Math.max(0, cleanPayment - pastUnpaidDue);
+      computedPreviousDue = Math.max(0, pastUnpaidDue - settledPast);
+      expectedRemainingDue = Math.max(0, baseExpectedDue - cleanPayment);
+      computedAdvanceBalance = Math.max(0, excessAfterPast - currentMonthBillPreview);
+    }
+  }
+
+  const shortMonth = (m: string): string => {
+    const parts = m.split(' ');
+    if (parts.length >= 2) {
+      return `${parts[0]}'${parts[1].slice(-2)}`;
+    }
+    return m;
+  };
+
+  const noteParts: string[] = [];
+  if (cleanPaidUntil) {
+    noteParts.push(`${shortMonth(cleanPaidUntil)} পর্যন্ত পেইড`);
+  } else if (paidMonths.length > 0) {
+    noteParts.push(`${shortMonth(paidMonths[paidMonths.length - 1])} পেইড`);
+  } else {
+    noteParts.push(`${shortMonth(params.startMonth)} থেকে হিসাব`);
+  }
+  if (offMonths.length > 0) {
+    noteParts.push(`OFF: ${offMonths.map(shortMonth).join(', ')}`);
+  }
+  if (pastUnpaidOnMonths.length > 0) {
+    noteParts.push(
+      `পূর্ব বকেয়া (${toBanglaDigits(pastUnpaidOnMonths.length)} মাস): ${pastUnpaidOnMonths
+        .map(shortMonth)
+        .join(', ')}`
+    );
+  }
+  if (cleanPayment > 0) {
+    noteParts.push(`জমা: ৳${cleanPayment}`);
+  }
+
+  return {
+    orderedMonths,
+    effectiveStates,
+    offMonths,
+    pastUnpaidOnMonths,
+    paidMonths,
+    currentMonthState,
+    netMonthly,
+    pastUnpaidDue,
+    currentMonthBillPreview,
+    expectedRemainingDue,
+    computedPreviousDue,
+    computedPaidThisMonth,
+    computedAdvanceBalance,
+    billingLedgerNote: noteParts.join(' · '),
+  };
+}
+
+export function applyAdminClientLedgerAndPayment(
+  input: AdminClientLedgerInput
+): {
+  success: boolean;
+  message: string;
+  updatedClient?: Client;
+  receipt?: CollectionRecord;
+} {
+  const business = input.businessLine;
+  const clients = getClients(business);
+  const clientIndex = clients.findIndex((c) => c.id === input.clientId);
+  if (clientIndex === -1) {
+    return { success: false, message: 'গ্রাহক খুঁজে পাওয়া যায়নি!' };
+  }
+
+  const client = { ...clients[clientIndex] };
+  const preview = computeClientMonthLedgerPreview(client, {
+    activeMonth: input.activeMonth,
+    startMonth: input.startMonth,
+    monthStates: input.monthStates,
+    paidUntilMonth: input.paidUntilMonth,
+    paymentAmount: input.paymentAmount,
+    recordAsCurrentMonth: input.recordAsCurrentMonth,
+  });
+
+  const cleanPaidUntil = input.paidUntilMonth?.trim() || '';
+  const cleanPayment = Math.max(0, Math.round(input.paymentAmount || 0));
+  const nextStatus = preview.currentMonthState === 'off' ? 'inactive' : 'active';
+
+  client.status = nextStatus;
+  client.inactiveReason =
+    nextStatus === 'inactive'
+      ? client.inactiveReason || 'মাসিক হিসাবে বন্ধ (OFF)'
+      : undefined;
+  client.previousDue = preview.computedPreviousDue;
+  client.paidThisMonth = preview.computedPaidThisMonth;
+  client.advanceBalance = preview.computedAdvanceBalance;
+  client.paidUntilMonth = cleanPaidUntil || undefined;
+  client.billingStartMonth = input.startMonth;
+  client.billingOffMonths = preview.offMonths.length > 0 ? preview.offMonths : undefined;
+  client.billingLedgerNote = preview.billingLedgerNote;
+
+  if (input.assignedCollectorId?.trim()) {
+    client.assignedCollectorId = input.assignedCollectorId.trim();
+  }
+
+  if (nextStatus === 'inactive') {
+    client.currentMonthBill = 0;
+  } else if (preview.currentMonthState === 'paid' && client.paidThisMonth === 0) {
+    client.currentMonthBill = 0;
+  } else {
+    client.currentMonthBill = preview.netMonthly;
+  }
+
+  client.billingExemptMonth = undefined;
+  client.billingExemptAmount = undefined;
+
+  let createdReceipt: CollectionRecord | undefined;
+
+  if (cleanPayment > 0) {
+    const activeSerial = parseMonthToSerial(input.activeMonth) ?? 2026 * 12 + 10;
+    const paidUntilSerial = cleanPaidUntil ? parseMonthToSerial(cleanPaidUntil) : null;
+    const targetReceiptMonth = input.recordAsCurrentMonth
+      ? input.activeMonth
+      : cleanPaidUntil && paidUntilSerial !== null && paidUntilSerial < activeSerial
+      ? cleanPaidUntil
+      : getNextMonthName(input.activeMonth, -1);
+
+    const todayDhaka = getDhakaDateStr();
+    const parsedDate =
+      !input.paymentDate || input.paymentDate === todayDhaka
+        ? new Date().toISOString()
+        : /^\d{4}-\d{2}-\d{2}$/.test(input.paymentDate)
+        ? `${input.paymentDate}T12:00:00+06:00`
+        : new Date().toISOString();
+
+    const dateStr = parsedDate.slice(0, 10).replace(/-/g, '');
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const prefix = business === 'dish' ? 'DRCP' : 'RCP';
+    const receiptId = `${prefix}-${dateStr}-${randomSuffix}`;
+
+    const receiptNotes = [
+      input.notes?.trim() || '',
+      !input.recordAsCurrentMonth ? 'আগের হিসাব / ওপেনিং পেমেন্ট' : 'অ্যাডমিন প্যানেল এন্ট্রি',
+      preview.billingLedgerNote,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    createdReceipt = {
+      id: receiptId,
+      businessLine: business,
+      clientId: client.id,
+      clientName: client.clientName,
+      pppoeUsername: client.pppoeUsername,
+      collectorId: input.collectorId || 'ADMIN',
+      collectorName: input.collectorName || 'Admin',
+      amount: cleanPayment,
+      month: targetReceiptMonth,
+      date: parsedDate,
+      method: input.paymentMethod || 'Cash',
+      transactionId: input.transactionId?.trim() || undefined,
+      monthlyFeeAtPayment: client.monthlyFee || 0,
+      discountAtPayment: getClientDiscountAmount(client),
+      previousDueBeforePayment: preview.pastUnpaidDue,
+      previousDueAtPayment: preview.pastUnpaidDue + preview.currentMonthBillPreview,
+      newDueRemaining: preview.expectedRemainingDue,
+      newAdvanceBalance:
+        preview.computedAdvanceBalance > 0 ? preview.computedAdvanceBalance : undefined,
+      status: 'completed',
+      paidUntilMonth: cleanPaidUntil || undefined,
+      settledWithDiscount: Boolean(cleanPaidUntil),
+      notes: receiptNotes,
+    };
+
+    client.lastPaymentDate = parsedDate.slice(0, 10);
+    client.lastPaymentCollector = input.collectorName || 'Admin';
+
+    const collections = getCollections(business);
+    collections.unshift(createdReceipt);
+    saveCollections(collections, business);
+  }
+
+  client.updatedAt = Date.now();
+  clients[clientIndex] = client;
+  saveClients(clients, business);
+
+  return {
+    success: true,
+    message:
+      cleanPayment > 0
+        ? `${client.clientName}-এর হিসাব ও ৳${cleanPayment} পেমেন্ট (${input.collectorName}) সংরক্ষিত হয়েছে!`
+        : `${client.clientName}-এর মাসভিত্তিক হিসাব সংরক্ষিত হয়েছে (মোট বকেয়া: ৳${preview.expectedRemainingDue})।`,
+    updatedClient: client,
+    receipt: createdReceipt,
   };
 }
 
@@ -1378,6 +1866,303 @@ export function saveWhatsAppConfig(cfg: WhatsAppConfig): WhatsAppConfig {
     includeQrNotice: Boolean(cfg.includeQrNotice),
   };
   localStorage.setItem(SHARED_STORAGE_KEYS.WHATSAPP_CONFIG, JSON.stringify(clean));
+  markLocalMutation();
+  return clean;
+}
+
+// ============== WEBSITE SETTINGS (PUBLIC ISP HOMEPAGE) ==============
+export const DEFAULT_FACEBOOK_URL = 'https://www.facebook.com/sctv2jabed';
+
+export const DEFAULT_WEBSITE_PACKAGES: WebsitePackageItem[] = [
+  {
+    id: 'wifi-20',
+    line: 'wifi',
+    category: 'home',
+    name: WIFI_PACKAGES[0].name,
+    speedLabel: '20 Mbps',
+    fee: WIFI_PACKAGES[0].fee,
+    summary: 'নিয়মিত ব্রাউজিং, অনলাইন ক্লাস, ফেসবুক ও ইউটিউব দেখার জন্য সাশ্রয়ী প্যাকেজ।',
+    highlights: [
+      'আনলিমিটেড অপটিক্যাল ফাইবার ডেটা',
+      'হাই-স্পিড BDIX, YouTube ও Facebook ক্যাশ',
+      'ফ্রি FTP মুভি ও লাইভ টিভি সার্ভার অ্যাক্সেস',
+    ],
+  },
+  {
+    id: 'wifi-50',
+    line: 'wifi',
+    category: 'home',
+    name: WIFI_PACKAGES[1].name,
+    speedLabel: '50 Mbps',
+    fee: WIFI_PACKAGES[1].fee,
+    summary: 'পরিবারের সবার মোবাইল, স্মার্ট টিভি ও ওয়ার্ক-ফ্রম-হোমের জন্য সবচেয়ে জনপ্রিয় প্যাকেজ।',
+    highlights: [
+      'একাধিক ডিভাইসে বাফার-মুক্ত 4K স্ট্রিমিং',
+      'লো-পিং গেমিং ও হাই-স্পিড BDIX কানেক্টিভিটি',
+      'বিনামূল্যে রাউটার কনফিগারেশন ও দ্রুত সাপোর্ট',
+    ],
+    featured: true,
+    offerNote: 'সর্বাধিক জনপ্রিয়',
+  },
+  {
+    id: 'wifi-80',
+    line: 'wifi',
+    category: 'heavy',
+    name: WIFI_PACKAGES[2].name,
+    speedLabel: '80 Mbps',
+    fee: WIFI_PACKAGES[2].fee,
+    summary: 'হেভি ইউজার, ফ্রিল্যান্সিং, দোকান ও স্মার্ট টিভির জন্য দ্রুতগতির ফাইবার লিংক।',
+    highlights: [
+      'বড় ফাইল আপলোড ও ডাউনলোডে স্থির স্পিড',
+      'মাল্টি-ইউজার পরিবার ও ছোট অফিসের উপযোগী',
+      'প্রায়োরিটি লোকাল টেকনিশিয়ান সাপোর্ট',
+    ],
+  },
+  {
+    id: 'wifi-100',
+    line: 'wifi',
+    category: 'heavy',
+    name: WIFI_PACKAGES[3].name,
+    speedLabel: '100 Mbps',
+    fee: WIFI_PACKAGES[3].fee,
+    summary: 'গেমিং, লাইভ স্ট্রিমিং, অফিস ও বড় বাড়ির জন্য সর্বোচ্চ স্পিডের প্রিমিয়াম লাইন।',
+    highlights: [
+      '১০০ Mbps আনলিমিটেড ফুল-ফাইবার ব্যান্ডউইথ',
+      'স্মুথ ভিডিও কলিং, CCTV ও POS কানেক্টিভিটি',
+      'ফ্রি FTP মুভি, CTGFun লাইভ টিভি ও ডেডিকেটেড সাপোর্ট',
+    ],
+  },
+  {
+    id: 'dish-basic',
+    line: 'dish',
+    category: 'dish',
+    name: DISH_PACKAGES[0].name,
+    speedLabel: 'Digital TV',
+    fee: DISH_PACKAGES[0].fee,
+    summary: 'পরিষ্কার ডিজিটাল সিগন্যালে দেশি-বিদেশি সংবাদ, নাটক, খেলা ও বিনোদন চ্যানেল।',
+    highlights: [
+      'একসাথে ৳৫০০ জমা করলে ৩ মাস Paid অফার',
+      'শিলকের প্রতিটি এলাকায় স্থায়ী কেবল লাইন',
+      'দ্রুত লাইন মেরামত ও সহজ মাসিক বিল',
+    ],
+    offerNote: '৳৫০০ জমায় ৩ মাস Paid',
+  },
+];
+
+export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettings = {
+  companyName: 'Shilok Cable Network',
+  taglineBn: 'সবার জন্য ইন্টারনেট',
+  heroEyebrow: 'শিলক, রাঙ্গুনিয়া, চট্টগ্রাম · ফাইবার ব্রডব্যান্ড ও ডিজিটাল কেবল টিভি',
+  heroTitle: 'দ্রুতগতির ফাইবার ইন্টারনেট ও নির্ভরযোগ্য কেবল নেটওয়ার্ক',
+  heroSubtitle:
+    'ঘর, অফিস ও দোকানের জন্য নিরবচ্ছিন্ন অপটিক্যাল ফাইবার ব্রডব্যান্ড, ফ্রি BDIX ও FTP মুভি সার্ভার, ডিজিটাল ডিশ টিভি এবং রাঙ্গুনিয়ায় দ্রুত স্থানীয় টেকনিশিয়ান সাপোর্ট।',
+  heroBannerTag: 'ডিশ ও ফাইবার কম্বো সেবা',
+  heroBannerTitle: '২০ Mbps থেকে ১০০ Mbps আনলিমিটেড প্ল্যান',
+  heroBannerPrice: '৳500 / মাস থেকে শুরু',
+  hotlineNumber: '',
+  paymentNumber: '',
+  officeAddress: 'Jabed Telecom, শিলক বাজার, রাঙ্গুনিয়া, চট্টগ্রাম',
+  supportHours: 'প্রতিদিন সকাল ৮:০০ থেকে রাত ১০:০০ (জরুরি ফাইবার সাপোর্ট চালু)',
+  websiteUrl: '',
+  facebookUrl: DEFAULT_FACEBOOK_URL,
+  ftpMovieUrl: 'https://ctgmovies.com/movies',
+  ftpTvPortalUrl: 'https://ftp.ctgfun.com/',
+  ftpTvApkUrl: 'https://ftp.ctgfun.com/Others/LIVE.apk',
+  offerEyebrow: '০১. বিশেষ অফার ও রাউটার সহায়তা',
+  offerTitle: 'ডিশ ৩ মাসের অফার এবং নতুন সংযোগে সহজ রাউটার সেটআপ',
+  offerDescription:
+    'ডিশ কেবল টিভিতে একসাথে ৳৫০০ জমা করলে পরপর ৩ মাস (মাসিক ৳২০০-এর বদলে) সম্পূর্ণ Paid হয়ে যায়। আর নতুন ফাইবার WiFi সংযোগে রাউটার কনফিগারেশন, পাসওয়ার্ড পরিবর্তন ও রিমোট সাপোর্ট সম্পূর্ণ বিনামূল্যে দেওয়া হয়।',
+  offerMeta1: 'ডিশ বান্ডেল: ৳500 / ৩ মাস',
+  offerMeta2: 'ফ্রি রাউটার কনফিগারেশন',
+  packages: DEFAULT_WEBSITE_PACKAGES,
+  galleryPosters: [],
+};
+
+export function sanitizeWebsiteUrl(raw: string | undefined, fallback: string): string {
+  const val = String(raw || '').trim();
+  if (!val) return fallback;
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return fallback;
+}
+
+export function normalizeWebsiteSettings(raw?: Partial<WebsiteSettings> | null): WebsiteSettings {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const packages: WebsitePackageItem[] =
+    Array.isArray(src.packages) && src.packages.length > 0
+      ? src.packages
+          .filter((p) => p && typeof p === 'object')
+          .map((p, idx) => {
+            const line: BusinessLine = p.line === 'dish' ? 'dish' : 'wifi';
+            const category: 'home' | 'heavy' | 'dish' =
+              p.category === 'heavy' || p.category === 'dish' || p.category === 'home'
+                ? p.category
+                : line === 'dish'
+                ? 'dish'
+                : 'home';
+            const highlights = Array.isArray(p.highlights)
+              ? p.highlights.map((h) => String(h || '').trim()).filter(Boolean)
+              : [];
+            return {
+              id: String(p.id || `pkg-${idx + 1}`).trim(),
+              line,
+              category,
+              name: String(p.name || p.speedLabel || `প্যাকেজ ${idx + 1}`).trim(),
+              speedLabel: String(p.speedLabel || p.name || '').trim(),
+              fee: Math.max(0, Math.round(Number(p.fee) || 0)),
+              summary: String(p.summary || '').trim(),
+              highlights,
+              featured: Boolean(p.featured),
+              offerNote: p.offerNote ? String(p.offerNote).trim() : undefined,
+            };
+          })
+      : DEFAULT_WEBSITE_PACKAGES;
+
+  const cleanedWebsiteUrl = src.websiteUrl ? sanitizeWebsiteUrl(src.websiteUrl, '') : '';
+
+  const galleryPosters: WebsitePosterItem[] = Array.isArray(src.galleryPosters)
+    ? src.galleryPosters
+        .filter((p) => {
+          if (!p || typeof p !== 'object') return false;
+          const img = String(p.imageUrl || '').trim();
+          return (
+            img.startsWith('data:image/') ||
+            img.startsWith('https://') ||
+            img.startsWith('http://')
+          );
+        })
+        .slice(0, 12)
+        .map((p, idx) => ({
+          id: String(p.id || `poster-${idx + 1}`).trim(),
+          title: String(p.title || `পোস্টার ${idx + 1}`).trim(),
+          caption: p.caption ? String(p.caption).trim() : undefined,
+          imageUrl: String(p.imageUrl).trim(),
+          isActive: p.isActive !== false,
+          createdAt: String(p.createdAt || new Date().toISOString()),
+        }))
+    : [];
+
+  return {
+    companyName: String(src.companyName ?? DEFAULT_WEBSITE_SETTINGS.companyName).trim() || DEFAULT_WEBSITE_SETTINGS.companyName,
+    taglineBn: String(src.taglineBn ?? DEFAULT_WEBSITE_SETTINGS.taglineBn).trim(),
+    heroEyebrow: String(src.heroEyebrow ?? DEFAULT_WEBSITE_SETTINGS.heroEyebrow).trim(),
+    heroTitle: String(src.heroTitle ?? DEFAULT_WEBSITE_SETTINGS.heroTitle).trim() || DEFAULT_WEBSITE_SETTINGS.heroTitle,
+    heroSubtitle: String(src.heroSubtitle ?? DEFAULT_WEBSITE_SETTINGS.heroSubtitle).trim(),
+    heroBannerTag: String(src.heroBannerTag ?? DEFAULT_WEBSITE_SETTINGS.heroBannerTag).trim(),
+    heroBannerTitle: String(src.heroBannerTitle ?? DEFAULT_WEBSITE_SETTINGS.heroBannerTitle).trim(),
+    heroBannerPrice: String(src.heroBannerPrice ?? DEFAULT_WEBSITE_SETTINGS.heroBannerPrice).trim(),
+    hotlineNumber: String(src.hotlineNumber ?? '').trim(),
+    paymentNumber: String(src.paymentNumber ?? '').trim(),
+    officeAddress: String(src.officeAddress ?? DEFAULT_WEBSITE_SETTINGS.officeAddress).trim() || DEFAULT_WEBSITE_SETTINGS.officeAddress,
+    supportHours: String(src.supportHours ?? DEFAULT_WEBSITE_SETTINGS.supportHours).trim(),
+    websiteUrl: cleanedWebsiteUrl,
+    facebookUrl: sanitizeWebsiteUrl(src.facebookUrl, DEFAULT_FACEBOOK_URL),
+    ftpMovieUrl: sanitizeWebsiteUrl(src.ftpMovieUrl, DEFAULT_WEBSITE_SETTINGS.ftpMovieUrl),
+    ftpTvPortalUrl: sanitizeWebsiteUrl(src.ftpTvPortalUrl, DEFAULT_WEBSITE_SETTINGS.ftpTvPortalUrl),
+    ftpTvApkUrl: sanitizeWebsiteUrl(src.ftpTvApkUrl, DEFAULT_WEBSITE_SETTINGS.ftpTvApkUrl),
+    offerEyebrow: String(src.offerEyebrow ?? DEFAULT_WEBSITE_SETTINGS.offerEyebrow).trim(),
+    offerTitle: String(src.offerTitle ?? DEFAULT_WEBSITE_SETTINGS.offerTitle).trim(),
+    offerDescription: String(src.offerDescription ?? DEFAULT_WEBSITE_SETTINGS.offerDescription).trim(),
+    offerMeta1: String(src.offerMeta1 ?? DEFAULT_WEBSITE_SETTINGS.offerMeta1).trim(),
+    offerMeta2: String(src.offerMeta2 ?? DEFAULT_WEBSITE_SETTINGS.offerMeta2).trim(),
+    packages,
+    galleryPosters,
+    ...(typeof src.updatedAt === 'number' && src.updatedAt > 0 ? { updatedAt: src.updatedAt } : {}),
+  };
+}
+
+export function compressImageToDataUrl(
+  source: File | string,
+  maxDimension = 1080,
+  quality = 0.78
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    let objectUrl = '';
+
+    const cleanup = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          const ratio = Math.min(maxDimension / width, maxDimension / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          cleanup();
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        cleanup();
+        resolve(dataUrl);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
+    };
+
+    img.onerror = () => {
+      cleanup();
+      reject(new Error('ছবিটি পড়া যায়নি'));
+    };
+
+    if (typeof source === 'string') {
+      img.src = source;
+    } else {
+      objectUrl = URL.createObjectURL(source);
+      img.src = objectUrl;
+    }
+  });
+}
+
+export function getWebsiteSettings(): WebsiteSettings {
+  try {
+    const raw = localStorage.getItem(SHARED_STORAGE_KEYS.WEBSITE_SETTINGS);
+    if (!raw) return DEFAULT_WEBSITE_SETTINGS;
+    return normalizeWebsiteSettings(JSON.parse(raw));
+  } catch {
+    return DEFAULT_WEBSITE_SETTINGS;
+  }
+}
+
+export function getPublicWebsiteUrl(): string {
+  const custom = sanitizeWebsiteUrl(getWebsiteSettings().websiteUrl, '');
+  if (custom) return custom.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return 'https://ais-pre-hbvyjpehwerlzq3jriptrp-345412917315.asia-northeast1.run.app';
+}
+
+export function saveWebsiteSettings(settings: WebsiteSettings, preserveUpdatedAt = false): WebsiteSettings {
+  const clean = normalizeWebsiteSettings({
+    ...settings,
+    updatedAt: preserveUpdatedAt && settings.updatedAt ? settings.updatedAt : Date.now(),
+  });
+  try {
+    localStorage.setItem(SHARED_STORAGE_KEYS.WEBSITE_SETTINGS, JSON.stringify(clean));
+  } catch {
+    // ignore storage quota errors
+  }
   markLocalMutation();
   return clean;
 }
@@ -2791,6 +3576,7 @@ export function exportFullStateSnapshot(): AppSyncState {
     collectors: getCollectors(),
     portalPasswords: getPortalPasswords(),
     whatsAppConfig: getWhatsAppConfig(),
+    websiteSettings: getWebsiteSettings(),
     inventory: getInventory(),
     inventoryLogs: getInventoryLogs(),
     mikrotikConfig: getMikrotikConfig(),
@@ -2908,6 +3694,9 @@ export function applyRemoteStateSnapshot(state: Partial<AppSyncState>): void {
     }
     if (state.whatsAppConfig && typeof state.whatsAppConfig === 'object') {
       saveWhatsAppConfig(state.whatsAppConfig);
+    }
+    if (state.websiteSettings && typeof state.websiteSettings === 'object') {
+      saveWebsiteSettings(state.websiteSettings, true);
     }
     if (Array.isArray(state.inventory)) saveInventory(state.inventory);
     if (Array.isArray(state.inventoryLogs)) saveInventoryLogs(state.inventoryLogs);

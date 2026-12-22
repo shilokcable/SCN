@@ -138,3 +138,24 @@ export function getExpectedBillingMonthBn(
 export function getDishCollectionMonthBn(billingMonth: string): string {
   return getNextMonthName(billingMonth, 1);
 }
+
+/**
+ * Returns YYYY-MM-DD in Asia/Dhaka timezone for any Date or ISO timestamp string.
+ */
+export function getDhakaDateStr(dateInput: Date | string = new Date()): string {
+  try {
+    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+    if (isNaN(d.getTime())) {
+      return typeof dateInput === 'string' ? dateInput.slice(0, 10) : '';
+    }
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  }
+}

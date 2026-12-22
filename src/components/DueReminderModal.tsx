@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BusinessLine, Client, WhatsAppConfig } from '../types/isp';
 import {
   getClientTotalDue,
+  getPublicWebsiteUrl,
   getRemindedTodayMap,
   markClientRemindedToday,
 } from '../utils/storage';
@@ -94,7 +95,8 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
     const father = c.fatherName && c.fatherName.trim() !== '-' ? c.fatherName.trim() : '';
     const fatherLine = father ? ` (পিতা: ${father})` : '';
     const address = formatClientAddress(c);
-    return template
+    const websiteUrl = getPublicWebsiteUrl();
+    const text = template
       .replace(/\{name\}/g, c.clientName)
       .replace(/\{father\}/g, father || '—')
       .replace(/\{fatherLine\}/g, fatherLine)
@@ -104,7 +106,11 @@ export const DueReminderModal: React.FC<DueReminderModalProps> = ({
       .replace(/\{month\}/g, currentMonth)
       .replace(/\{due\}/g, String(due))
       .replace(/\{service\}/g, isDish ? 'Dish কেবল টিভি' : 'WiFi ইন্টারনেট')
-      .replace(/\{office\}/g, whatsAppConfig.businessNumber || '01815528967');
+      .replace(/\{office\}/g, whatsAppConfig.businessNumber || '01815528967')
+      .replace(/\{website\}/g, websiteUrl);
+    return text.includes(websiteUrl)
+      ? text
+      : `${text}\n🌐 ওয়েবসাইট ও অনলাইন বিল: ${websiteUrl}`;
   };
 
   const supportsFileShare = canShareReceiptFiles();

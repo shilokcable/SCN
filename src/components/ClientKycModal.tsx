@@ -27,6 +27,7 @@ import {
   MessageCircle,
   Clock,
   FileText,
+  Calendar,
 } from 'lucide-react';
 
 interface ClientKycModalProps {
@@ -34,6 +35,7 @@ interface ClientKycModalProps {
   collectors?: Collector[];
   onClose: () => void;
   onEdit?: () => void;
+  onOpenBillingLedger?: (client: Client) => void;
   onSendWelcomeCard?: (client: Client) => void;
   onViewStatement?: (client: Client) => void;
 }
@@ -43,6 +45,7 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
   collectors = [],
   onClose,
   onEdit,
+  onOpenBillingLedger,
   onSendWelcomeCard,
   onViewStatement,
 }) => {
@@ -106,6 +109,17 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
               >
                 <MessageCircle className="w-3.5 h-3.5" />
                 <span>স্বাগতম ও App QR</span>
+              </button>
+            )}
+            {onOpenBillingLedger && (
+              <button
+                type="button"
+                onClick={() => onOpenBillingLedger(client)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                title="কালেক্টর, পেমেন্ট ও মাসভিত্তিক হিসাব এন্ট্রি করুন"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>পেমেন্ট ও হিসাব</span>
               </button>
             )}
             {onEdit && (
@@ -276,6 +290,18 @@ export const ClientKycModal: React.FC<ClientKycModalProps> = ({
               </span>
             </div>
           </div>
+
+          {(client.billingLedgerNote || (client.billingOffMonths && client.billingOffMonths.length > 0)) && (
+            <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-purple-950 space-y-1">
+              <div className="font-extrabold text-[11px]">মাসভিত্তিক হিসাব সারাংশ:</div>
+              {client.billingLedgerNote && <div className="font-bold">{client.billingLedgerNote}</div>}
+              {client.billingOffMonths && client.billingOffMonths.length > 0 && (
+                <div className="text-[11px] text-slate-700">
+                  বন্ধ (OFF) থাকা মাসসমূহ: <strong>{client.billingOffMonths.join(', ')}</strong>
+                </div>
+              )}
+            </div>
+          )}
 
           {isDish && client.kyc?.notes && (
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700">

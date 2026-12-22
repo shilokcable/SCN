@@ -32,6 +32,60 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
+@keyframes scn-signal-pulse {
+  0%, 100% { opacity: 0.25; transform: scale(0.95); }
+  40%, 60% { opacity: 1; transform: scale(1.03); }
+}
+
+@keyframes scn-logo-sheen {
+  0% { transform: translateX(-140%) skewX(-20deg); opacity: 0; }
+  12% { opacity: 0.55; }
+  30% { transform: translateX(220%) skewX(-20deg); opacity: 0; }
+  100% { transform: translateX(220%) skewX(-20deg); opacity: 0; }
+}
+
+@keyframes scn-logo-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2px); }
+}
+
+.scn-arc-1 {
+  transform-box: fill-box;
+  transform-origin: bottom left;
+  animation: scn-signal-pulse 2.2s ease-in-out infinite;
+}
+
+.scn-arc-2 {
+  transform-box: fill-box;
+  transform-origin: bottom left;
+  animation: scn-signal-pulse 2.2s ease-in-out 0.35s infinite;
+}
+
+.scn-arc-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: scn-signal-pulse 2.2s ease-in-out 0s infinite;
+}
+
+.scn-logo-float {
+  animation: scn-logo-float 3.8s ease-in-out infinite;
+}
+
+.scn-logo-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.scn-logo-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  pointer-events: none;
+  animation: scn-logo-sheen 4.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -268,6 +268,7 @@ function mergeClientsServer(
     const iTime = typeof i.updatedAt === 'number' && i.updatedAt > 0 ? i.updatedAt : incomingTs;
     const winner = iTime >= bTime ? i : b;
     const loser = iTime >= bTime ? b : i;
+    const strictlyNewer = bTime !== iTime;
     return {
       ...loser,
       ...winner,
@@ -289,9 +290,18 @@ function mergeClientsServer(
       signalCheckedAt: winner.signalCheckedAt || loser.signalCheckedAt,
       signalNote: winner.signalNote || loser.signalNote,
       portalPassword: winner.portalPassword || loser.portalPassword,
-      paidUntilMonth: winner.paidUntilMonth || loser.paidUntilMonth,
-      lastPaymentDate: winner.lastPaymentDate || loser.lastPaymentDate,
-      lastPaymentCollector: winner.lastPaymentCollector || loser.lastPaymentCollector,
+      paidUntilMonth: strictlyNewer ? winner.paidUntilMonth : winner.paidUntilMonth || loser.paidUntilMonth,
+      billingStartMonth: strictlyNewer ? winner.billingStartMonth : winner.billingStartMonth || loser.billingStartMonth,
+      billingOffMonths: strictlyNewer
+        ? winner.billingOffMonths
+        : winner.billingOffMonths !== undefined
+        ? winner.billingOffMonths
+        : loser.billingOffMonths,
+      billingLedgerNote: strictlyNewer ? winner.billingLedgerNote : winner.billingLedgerNote || loser.billingLedgerNote,
+      lastPaymentDate: strictlyNewer ? winner.lastPaymentDate : winner.lastPaymentDate || loser.lastPaymentDate,
+      lastPaymentCollector: strictlyNewer
+        ? winner.lastPaymentCollector
+        : winner.lastPaymentCollector || loser.lastPaymentCollector,
       router: {
         ...((loser.router && typeof loser.router === 'object' ? loser.router : {}) as Record<string, unknown>),
         ...((winner.router && typeof winner.router === 'object' ? winner.router : {}) as Record<string, unknown>),
@@ -608,6 +618,16 @@ function mergeServerStates(
   const billingAutomationConfig = preferIncoming
     ? incoming.billingAutomationConfig || base.billingAutomationConfig
     : base.billingAutomationConfig || incoming.billingAutomationConfig;
+  const baseWs = base.websiteSettings && typeof base.websiteSettings === 'object' ? (base.websiteSettings as Record<string, unknown>) : undefined;
+  const incWs = incoming.websiteSettings && typeof incoming.websiteSettings === 'object' ? (incoming.websiteSettings as Record<string, unknown>) : undefined;
+  const websiteSettings = (() => {
+    if (!baseWs && !incWs) return undefined;
+    if (!baseWs) return incWs;
+    if (!incWs) return baseWs;
+    const bTime = typeof baseWs.updatedAt === 'number' ? baseWs.updatedAt : baseTs;
+    const iTime = typeof incWs.updatedAt === 'number' ? incWs.updatedAt : incomingTs;
+    return iTime >= bTime ? incWs : baseWs;
+  })();
   const lastBackupAt =
     String(incoming.lastBackupAt || '') >= String(base.lastBackupAt || '')
       ? incoming.lastBackupAt || base.lastBackupAt
@@ -623,6 +643,7 @@ function mergeServerStates(
     collectors: collectors.length > 0 ? collectors : (preferIncoming ? incoming.collectors : base.collectors) || [],
     portalPasswords: preferIncoming ? { ...basePasswords, ...incPasswords } : { ...incPasswords, ...basePasswords },
     whatsAppConfig: (preferIncoming ? incoming.whatsAppConfig || base.whatsAppConfig : base.whatsAppConfig || incoming.whatsAppConfig) || {},
+    ...(websiteSettings ? { websiteSettings } : {}),
     inventory,
     inventoryLogs,
     onlinePaymentRequests,
@@ -1116,6 +1137,21 @@ async function startServer() {
   });
 
   // Shared Multi-Device Live Sync Endpoints
+  app.get('/api/sync/version', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    if (dbEnvelope.version === 0 || !hasMeaningfulStateContent(dbEnvelope.state) || countClientsInState(dbEnvelope.state) <= 1) {
+      await hydrateDbFromGasIfEmpty();
+    }
+    res.json({
+      ok: true,
+      version: dbEnvelope.version,
+      updatedAt: dbEnvelope.updatedAt,
+      collectionsCount: countCollectionsInState(dbEnvelope.state),
+      clientsCount: countClientsInState(dbEnvelope.state),
+    });
+  });
+
   app.get('/api/sync/state', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -1128,6 +1164,193 @@ async function startServer() {
       updatedAt: dbEnvelope.updatedAt,
       state: dbEnvelope.state,
     });
+  });
+
+  // Fast, lightweight (<2KB, keepalive-safe) delta endpoint for single collection receipts
+  app.post('/api/sync/collection', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    try {
+      const body = req.body as {
+        businessLine?: unknown;
+        receipt?: unknown;
+        client?: unknown;
+        sourceClientId?: unknown;
+      };
+      if (!body || !body.receipt || typeof body.receipt !== 'object') {
+        res.status(400).json({ ok: false, message: 'Invalid receipt payload' });
+        return;
+      }
+      const receipt = body.receipt as Record<string, unknown>;
+      const receiptId = String(receipt.id || '').trim();
+      const clientId = String(receipt.clientId || '').trim();
+      if (!receiptId || !clientId) {
+        res.status(400).json({ ok: false, message: 'Missing receipt id or clientId' });
+        return;
+      }
+
+      if (dbEnvelope.version === 0 || !hasMeaningfulStateContent(dbEnvelope.state)) {
+        await hydrateDbFromGasIfEmpty();
+      }
+
+      const line: 'wifi' | 'dish' = body.businessLine === 'dish' ? 'dish' : 'wifi';
+      const emptyLedger = {
+        clients: [],
+        collections: [],
+        editRequests: [],
+        expenses: [],
+        settlements: [],
+        monthlySnapshots: [],
+        currentMonth: 'নভেম্বর ২০২৬',
+        areas: [],
+        subAreas: {},
+      };
+      const prevState: Record<string, unknown> = dbEnvelope.state
+        ? { ...dbEnvelope.state }
+        : {
+            wifi: { ...emptyLedger },
+            dish: { ...emptyLedger },
+            complaints: [],
+            notices: [],
+            collectors: [],
+            portalPasswords: {},
+            whatsAppConfig: {},
+            inventory: [],
+            inventoryLogs: [],
+            onlinePaymentRequests: [],
+            serviceRequests: [],
+          };
+
+      const prevLine = (
+        prevState[line] && typeof prevState[line] === 'object'
+          ? { ...(prevState[line] as Record<string, unknown>) }
+          : { ...emptyLedger }
+      ) as Record<string, unknown>;
+
+      const prevCols = Array.isArray(prevLine.collections)
+        ? ([...(prevLine.collections as Record<string, unknown>[])] as Record<string, unknown>[])
+        : [];
+      const existingColIdx = prevCols.findIndex((c) => String(c?.id || '') === receiptId);
+      const wasNewReceipt = existingColIdx === -1;
+
+      if (wasNewReceipt) {
+        prevCols.unshift(receipt);
+      } else {
+        const existingCol = prevCols[existingColIdx];
+        prevCols[existingColIdx] =
+          existingCol.status === 'edited' && receipt.status !== 'edited'
+            ? existingCol
+            : { ...existingCol, ...receipt };
+      }
+      prevCols.sort((a, b) => String(b?.date || '').localeCompare(String(a?.date || '')));
+
+      const currentMonth = String(prevLine.currentMonth || receipt.month || 'নভেম্বর ২০২৬');
+      const prevClients = Array.isArray(prevLine.clients)
+        ? ([...(prevLine.clients as Record<string, unknown>[])] as Record<string, unknown>[])
+        : [];
+      const incClient =
+        body.client && typeof body.client === 'object'
+          ? (body.client as Record<string, unknown>)
+          : null;
+      const existingClientIdx = prevClients.findIndex((c) => String(c?.id || '') === clientId);
+
+      if (existingClientIdx !== -1) {
+        const existingClient = prevClients[existingClientIdx];
+        const receiptAmt = Number(receipt.amount || 0);
+        const sameMonth = String(receipt.month || '') === currentMonth;
+        const incPaid = incClient ? Number(incClient.paidThisMonth || 0) : 0;
+        const srvPaid = Number(existingClient.paidThisMonth || 0);
+        const nextPaid =
+          wasNewReceipt && sameMonth && receipt.status !== 'edit_requested'
+            ? Math.max(srvPaid + receiptAmt, incPaid)
+            : Math.max(srvPaid, incPaid);
+
+        const nextClient: Record<string, unknown> = incClient
+          ? {
+              ...existingClient,
+              ...incClient,
+              paidThisMonth: nextPaid,
+              previousDue:
+                incClient.billingLedgerNote !== undefined
+                  ? incClient.previousDue !== undefined
+                    ? incClient.previousDue
+                    : existingClient.previousDue
+                  : receipt.settledWithDiscount || Number(incClient.previousDue || 0) === 0
+                  ? Math.min(Number(existingClient.previousDue || 0), Number(incClient.previousDue || 0))
+                  : incClient.previousDue !== undefined
+                  ? incClient.previousDue
+                  : existingClient.previousDue,
+              paidUntilMonth: incClient.paidUntilMonth || existingClient.paidUntilMonth,
+              lastPaymentDate:
+                String(incClient.lastPaymentDate || '') >= String(existingClient.lastPaymentDate || '')
+                  ? incClient.lastPaymentDate || existingClient.lastPaymentDate
+                  : existingClient.lastPaymentDate,
+              lastPaymentCollector:
+                incClient.lastPaymentCollector || existingClient.lastPaymentCollector,
+              updatedAt: Math.max(
+                Number(existingClient.updatedAt || 0),
+                Number(incClient.updatedAt || 0),
+                Date.now()
+              ),
+            }
+          : {
+              ...existingClient,
+              paidThisMonth: nextPaid,
+              lastPaymentDate: receipt.date
+                ? String(receipt.date).slice(0, 10)
+                : existingClient.lastPaymentDate,
+              lastPaymentCollector: receipt.collectorName || existingClient.lastPaymentCollector,
+              paidUntilMonth: receipt.paidUntilMonth || existingClient.paidUntilMonth,
+              updatedAt: Math.max(Number(existingClient.updatedAt || 0), Date.now()),
+            };
+        prevClients[existingClientIdx] = nextClient;
+      } else if (incClient) {
+        prevClients.push({
+          ...incClient,
+          updatedAt: Math.max(Number(incClient.updatedAt || 0), Date.now()),
+        });
+      }
+
+      // Ensure receiptId is not stuck in deletedIds.collections
+      let nextDeletedIds = prevState.deletedIds as Record<string, unknown> | undefined;
+      if (nextDeletedIds && Array.isArray(nextDeletedIds.collections)) {
+        const filteredDel = (nextDeletedIds.collections as string[]).filter((id) => id !== receiptId);
+        if (filteredDel.length !== nextDeletedIds.collections.length) {
+          nextDeletedIds = { ...nextDeletedIds, collections: filteredDel };
+        }
+      }
+
+      const nextState: Record<string, unknown> = {
+        ...prevState,
+        [line]: {
+          ...prevLine,
+          collections: prevCols,
+          clients: prevClients,
+        },
+        ...(nextDeletedIds ? { deletedIds: nextDeletedIds } : {}),
+        clientUpdatedAt: Math.max(Number(prevState.clientUpdatedAt || 0), Date.now()),
+      };
+
+      dbEnvelope = {
+        version: dbEnvelope.version + 1,
+        updatedAt: new Date().toISOString(),
+        state: nextState,
+      };
+      writeDbToDisk(dbEnvelope);
+      broadcastStateUpdate(typeof body.sourceClientId === 'string' ? body.sourceClientId : undefined);
+      scheduleServerGasBackup();
+
+      res.json({
+        ok: true,
+        version: dbEnvelope.version,
+        updatedAt: dbEnvelope.updatedAt,
+        wasNew: wasNewReceipt,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Delta collection sync failed',
+      });
+    }
   });
 
   app.post('/api/sync/push', async (req, res) => {
@@ -1204,12 +1427,15 @@ async function startServer() {
         hasMeaningfulStateContent(dbEnvelope.state) &&
         body.allowEmptyOverwrite !== true
       ) {
+        const baseTs = typeof dbEnvelope.state.clientUpdatedAt === 'number' ? dbEnvelope.state.clientUpdatedAt : 0;
+        const incTs = typeof body.state.clientUpdatedAt === 'number' ? body.state.clientUpdatedAt : 0;
         const merged = mergeServerStates(dbEnvelope.state, nextState);
         const incCollections = countCollectionsInState(body.state);
         const mergedCollections = countCollectionsInState(merged);
         if (
           mergedCollections > incCollections ||
-          countClientsInState(merged) > incomingCount
+          countClientsInState(merged) > incomingCount ||
+          (baseTs > 0 && incTs > 0 && baseTs > incTs + 1000)
         ) {
           wasMergedFromExisting = true;
         }

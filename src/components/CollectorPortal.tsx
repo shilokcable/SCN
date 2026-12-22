@@ -27,6 +27,7 @@ import {
   getNextMonthName,
   compareMonths,
   getDishCollectionMonthBn,
+  getDhakaDateStr,
 } from '../utils/months';
 import { formatClientAddress } from '../utils/institutionalBill';
 import { NoticeBanner } from './NoticeBanner';
@@ -143,11 +144,14 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
 
   const isDish = businessLine === 'dish';
   const monthOptions = getMonthOptionsAround(currentMonth, 2, 24);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getDhakaDateStr(new Date());
 
-  // Helper to check collection state cleanly
+  // Helper to check collection state cleanly from reactive props
   const getClientCollectionStatus = (client: Client) => {
-    const monthReceipt = getClientMonthlyCollection(client.id, currentMonth, businessLine);
+    const monthReceipt =
+      collections.find(
+        (c) => c.clientId === client.id && c.month === currentMonth && c.status !== 'edit_requested'
+      ) || getClientMonthlyCollection(client.id, currentMonth, businessLine);
     const isPaidUntilCovered = isClientCoveredByPaidUntil(client, currentMonth);
     const isAdvanceCovered = isClientCoveredByAdvance(client, currentMonth);
     const isCollected = Boolean(monthReceipt) || isAdvanceCovered;
@@ -199,16 +203,28 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
     return list;
   }, [businessLine, clients, selectedArea]);
 
+  const matchesCurrentCollector = (rec: { collectorId?: string; collectorName?: string }) => {
+    const cid = (rec.collectorId || '').trim().toUpperCase();
+    const targetId = currentCollector.id.trim().toUpperCase();
+    if (cid && cid === targetId) return true;
+    if (targetId === 'C1' && (cid === 'COLLECTOR_1' || cid === 'COLLECTOR-1')) return true;
+    if (targetId === 'C2' && (cid === 'COLLECTOR_2' || cid === 'COLLECTOR-2')) return true;
+    const rName = (rec.collectorName || '').trim().toLowerCase();
+    const tName = currentCollector.name.trim().toLowerCase();
+    if (rName && tName && rName === tName) return true;
+    return false;
+  };
+
   const myMonthlyCollections = useMemo(
     () =>
       collections.filter(
-        (c) => c.collectorId === currentCollector.id && c.month === currentMonth
+        (c) => matchesCurrentCollector(c) && c.month === currentMonth
       ),
-    [collections, currentCollector.id, currentMonth]
+    [collections, currentCollector.id, currentCollector.name, currentMonth]
   );
 
   const myTodayCollections = useMemo(
-    () => myMonthlyCollections.filter((c) => c.date.startsWith(todayStr)),
+    () => myMonthlyCollections.filter((c) => getDhakaDateStr(c.date) === todayStr),
     [myMonthlyCollections, todayStr]
   );
 
@@ -227,7 +243,7 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
       .filter((c) => c.method === 'Cash')
       .reduce((s, c) => s + c.amount, 0);
     const myMonthSettlements = settlements.filter(
-      (s) => s.month === currentMonth && s.collectorId === currentCollector.id
+      (s) => s.month === currentMonth && matchesCurrentCollector(s)
     );
     const verifiedHandover = myMonthSettlements
       .filter((s) => s.status === 'verified')
@@ -423,11 +439,18 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
     );
 
     if (res.success && res.receipt) {
+      const isSidulCollector =
+        currentCollector.id.trim().toUpperCase() === 'C1' ||
+        currentCollector.name.trim().toLowerCase().includes('sidul');
       setFeedbackMsg({
         type: 'success',
         text: `✅ ${collectingClient.clientName}-এর ৳${amount} (${sheetMethod}) জমা সম্পন্ন হয়েছে!`,
       });
       setCollectingClient(null);
+      setActiveTab('collect');
+      if (isSidulCollector && searchQuery.trim()) {
+        setSearchQuery('');
+      }
       onCollectionSuccess(res.receipt);
     } else {
       setFeedbackMsg({ type: 'error', text: res.message });
@@ -1021,7 +1044,7 @@ export const CollectorPortal: React.FC<CollectorPortalProps> = ({
                             </button>
                           )}
                           {monthReceipt &&
-                            monthReceipt.collectorId === currentCollector.id &&
+                            matchesCurrentCollector(monthReceipt) &&
                             onEditOrDeleteCollection && (
                               <button
                                 type="button"

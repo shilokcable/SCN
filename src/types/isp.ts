@@ -62,6 +62,9 @@ export interface Client {
   portalPassword?: string;
   billingExemptMonth?: string;
   billingExemptAmount?: number;
+  billingStartMonth?: string;
+  billingOffMonths?: string[];
+  billingLedgerNote?: string;
   updatedAt?: number;
   router: RouterConfig;
   kyc: ClientKYC;
@@ -129,6 +132,56 @@ export interface WhatsAppConfig {
   businessNumber: string;
   autoSendOnPayment: boolean;
   includeQrNotice: boolean;
+}
+
+export interface WebsitePackageItem {
+  id: string;
+  line: BusinessLine;
+  category: 'home' | 'heavy' | 'dish';
+  name: string;
+  speedLabel: string;
+  fee: number;
+  summary: string;
+  highlights: string[];
+  featured?: boolean;
+  offerNote?: string;
+}
+
+export interface WebsitePosterItem {
+  id: string;
+  title: string;
+  caption?: string;
+  imageUrl: string; // compressed data:image/jpeg;base64,... or safe https:// URL
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface WebsiteSettings {
+  companyName: string;
+  taglineBn: string;
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroBannerTag: string;
+  heroBannerTitle: string;
+  heroBannerPrice: string;
+  hotlineNumber: string;
+  paymentNumber: string;
+  officeAddress: string;
+  supportHours: string;
+  websiteUrl?: string;
+  facebookUrl: string;
+  ftpMovieUrl: string;
+  ftpTvPortalUrl: string;
+  ftpTvApkUrl: string;
+  offerEyebrow: string;
+  offerTitle: string;
+  offerDescription: string;
+  offerMeta1: string;
+  offerMeta2: string;
+  packages: WebsitePackageItem[];
+  galleryPosters?: WebsitePosterItem[];
+  updatedAt?: number;
 }
 
 export type ComplaintStatus = 'pending' | 'in_progress' | 'solved' | 'not_solved';
@@ -364,6 +417,7 @@ export interface AppSyncState {
   collectors: Collector[];
   portalPasswords: PortalPasswords;
   whatsAppConfig: WhatsAppConfig;
+  websiteSettings?: WebsiteSettings;
   inventory?: InventoryItem[];
   inventoryLogs?: InventoryLog[];
   mikrotikConfig?: MikrotikConfig;

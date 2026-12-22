@@ -21,10 +21,13 @@ import {
   PortalNotice,
   PortalPasswords,
   UserRole,
+  WebsiteSettings,
   WhatsAppConfig,
   isCollectorUserRole,
 } from './types/isp';
 import {
+  AdminClientLedgerInput,
+  applyAdminClientLedgerAndPayment,
   getClients,
   saveClients,
   getCollections,
@@ -32,6 +35,8 @@ import {
   saveEditRequests,
   updateCollectionRecord,
   deleteCollectionRecord,
+  resetClientMonthlyCollection,
+  resetCollectionsBatch,
   getCurrentMonth,
   autoRolloverIfNewMonth,
   getExpenses,
@@ -67,6 +72,8 @@ import {
   deleteCollector,
   getWhatsAppConfig,
   saveWhatsAppConfig,
+  getWebsiteSettings,
+  saveWebsiteSettings,
   getEffectiveMonthlyBill,
   updateClientDiscount,
   syncAllWifiRoutersToPppoe,
@@ -99,8 +106,10 @@ import {
 } from './utils/storage';
 import { mergeAppSyncStates } from './utils/stateMerge';
 import {
+  checkServerVersionAndPull,
   flushPushStateToServerNow,
   pullServerState,
+  pushCollectionDeltaToServer,
   schedulePushStateToServer,
   startLiveSync,
   stopLiveSync,
@@ -162,6 +171,8 @@ import { DiscountManagerModal } from './components/DiscountManagerModal';
 import { CollectionEditDeleteModal } from './components/CollectionEditDeleteModal';
 import { RouterManagementModal } from './components/RouterManagementModal';
 import { NoticeManagerModal } from './components/NoticeManagerModal';
+import { WebsiteSettingsModal } from './components/WebsiteSettingsModal';
+import { FacebookPhotoCardsModal } from './components/FacebookPhotoCardsModal';
 import { CashSettlementModal } from './components/CashSettlementModal';
 import { DueReminderModal } from './components/DueReminderModal';
 import { InventoryManagerModal } from './components/InventoryManagerModal';
@@ -259,6 +270,7 @@ export default function App() {
   const [inventoryLogs, setInventoryLogs] = useState<InventoryLog[]>(() => getInventoryLogs());
   const [mikrotikConfig, setMikrotikConfig] = useState<MikrotikConfig>(() => getMikrotikConfig());
   const [whatsAppConfig, setWhatsAppConfig] = useState<WhatsAppConfig>(() => getWhatsAppConfig());
+  const [websiteSettings, setWebsiteSettings] = useState<WebsiteSettings>(() => getWebsiteSettings());
   const [portalPasswords, setPortalPasswords] = useState<PortalPasswords>(() =>
     getPortalPasswords()
   );
@@ -282,6 +294,7 @@ export default function App() {
   } | null>(null);
   const [isAddClientModalOpen, setIsAddClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [clientFormFocusSection, setClientFormFocusSection] = useState<'profile' | 'billing'>('profile');
   const [kycClient, setKycClient] = useState<Client | null>(null);
   const [dishOffTargetClient, setDishOffTargetClient] = useState<Client | null>(null);
   const [isGasModalOpen, setIsGasModalOpen] = useState(false);
@@ -294,6 +307,8 @@ export default function App() {
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
   const [isRouterModalOpen, setIsRouterModalOpen] = useState(false);
   const [isNoticeModalOpen, setIsNoticeModalOpen] = useState(false);
+  const [isWebsiteSettingsModalOpen, setIsWebsiteSettingsModalOpen] = useState(false);
+  const [isFacebookCardsModalOpen, setIsFacebookCardsModalOpen] = useState(false);
   const [isSettlementModalOpen, setIsSettlementModalOpen] = useState(false);
   const [isReminderModalOpen, setIsReminderModalOpen] = useState(false);
   const [isInventoryModalOpen, setIsInventoryModalOpen] = useState(false);
@@ -367,6 +382,7 @@ export default function App() {
     setCollectors(getCollectors());
     setPortalPasswords(getPortalPasswords());
     setWhatsAppConfig(getWhatsAppConfig());
+    setWebsiteSettings(getWebsiteSettings());
     setOnlinePaymentRequests(getOnlinePaymentRequests());
     setServiceRequests(getServiceRequests());
     const currentGasUrl = getGasScriptUrl();
@@ -380,7 +396,7 @@ export default function App() {
     }
   };
 
-  // Keep auth session persisted across page refreshes
+  // Keep auth session persisted across page refreshes & pull latest server version on tab switch
   useEffect(() => {
     if (isAuthenticated && !pendingBusinessChoiceRole) {
       saveAuthSession({
@@ -391,6 +407,7 @@ export default function App() {
         currentCollectorId,
         loggedInClientId: loggedInClient?.id,
       });
+      void checkServerVersionAndPull();
     }
   }, [
     isAuthenticated,
@@ -543,6 +560,7 @@ export default function App() {
   const handleSwitchBusinessLine = (line: BusinessLine) => {
     setBusinessLine(line);
     loadLedger(line);
+    void checkServerVersionAndPull(true);
     showToast(
       line === 'dish'
         ? 'Dish (কেবল টিভি) হিসাবে প্রবেশ করা হয়েছে।'
@@ -575,7 +593,7 @@ export default function App() {
       setCurrentTab('technician');
       setIsAuthenticated(true);
       reloadAllFromStorage();
-      if (!hasPendingLocalMutation()) void pullServerState(true);
+      void pullServerState(true);
       showToast('Technician পোর্টালে স্বাগতম!');
       return;
     }
@@ -590,7 +608,7 @@ export default function App() {
       setCurrentRole('client');
       setCurrentTab('client_portal');
       setIsAuthenticated(true);
-      if (!hasPendingLocalMutation()) void pullServerState(true);
+      void pullServerState(true);
       showToast(`স্বাগতম, ${freshClient.clientName}!`);
     }
   };
@@ -604,6 +622,7 @@ export default function App() {
     setCollectors(getCollectors());
     setPortalPasswords(getPortalPasswords());
     setWhatsAppConfig(getWhatsAppConfig());
+    setWebsiteSettings(getWebsiteSettings());
     setCurrentRole(pendingBusinessChoiceRole);
     if (pendingBusinessChoiceRole === 'admin') {
       setCurrentTab('dashboard');
@@ -618,7 +637,7 @@ export default function App() {
     setPendingBusinessChoiceRole(null);
     setPendingCollectorId('');
     setIsAuthenticated(true);
-    if (!hasPendingLocalMutation()) void pullServerState(true);
+    void pullServerState(true);
     showToast(
       `${line === 'dish' ? 'Dish লাইন' : 'WiFi ইন্টারনেট'} হিসাবে লগইন সম্পন্ন।`
     );
@@ -1107,21 +1126,38 @@ export default function App() {
   const handleCollectionSuccess = (receipt: CollectionRecord) => {
     const isNewReceipt = !collections.some((c) => c.id === receipt.id);
     const latestClients = getClients(businessLine);
+    const matchedClient = latestClients.find((c) => c.id === receipt.clientId);
     setCollections(getCollections(businessLine));
     setClients(latestClients);
     setReceiptAutoSendStatus(null);
-    setIsNewPaymentModal(isNewReceipt);
-    setReceiptModalData(receipt);
-    showToast(`রশিদ #${receipt.id} প্রস্তুত হয়েছে।`);
+
+    const isSidulCollectorPortal =
+      currentRole === 'collector_1' ||
+      (currentTab === 'collector' &&
+        (currentCollector.id.trim().toUpperCase() === 'C1' ||
+          currentCollector.name.trim().toLowerCase().includes('sidul')));
+
+    // For Sidul Barua (Collector 1), skip the WhatsApp/Receipt popup right after collection so he returns
+    // immediately to the main collection list (he can still open Receipt/WhatsApp anytime later).
+    // Collector 2 (Jabed) keeps the normal post-collection popup flow.
+    if (isNewReceipt && isSidulCollectorPortal) {
+      setIsNewPaymentModal(false);
+      setReceiptModalData(null);
+      showToast(`✅ ${receipt.clientName}-এর ৳${receipt.amount} বিল জমা হয়েছে!`);
+    } else {
+      setIsNewPaymentModal(isNewReceipt);
+      setReceiptModalData(receipt);
+      showToast(`রশিদ #${receipt.id} প্রস্তুত হয়েছে।`);
+    }
 
     if (isNewReceipt) {
-      schedulePushStateToServer(0);
+      void pushCollectionDeltaToServer(receipt, matchedClient, businessLine);
+      schedulePushStateToServer(180);
       syncCollectionToGas(receipt, businessLine).then((res) => {
         if (res?.ok) setGasLastSync(getGasLastSync());
       });
 
-      if (whatsAppConfig.autoSendOnPayment && serverWaConfigured) {
-        const matchedClient = latestClients.find((c) => c.id === receipt.clientId);
+      if (!isSidulCollectorPortal && whatsAppConfig.autoSendOnPayment && serverWaConfigured) {
         sendWhatsAppReceiptViaServer(receipt, matchedClient, whatsAppConfig.businessNumber).then(
           (waRes) => {
             setReceiptAutoSendStatus(waRes);
@@ -1206,6 +1242,8 @@ export default function App() {
     paidUntilMonth?: string;
     settleRemainingDue?: boolean;
     notes?: string;
+    collectorId?: string;
+    collectorName?: string;
   }) => {
     const res = updateCollectionRecord(data, businessLine);
     if (!res.success || !res.receipt) {
@@ -1214,13 +1252,15 @@ export default function App() {
     }
 
     const updatedClients = getClients(businessLine);
+    const matchedClient = updatedClients.find((c) => c.id === res.receipt!.clientId);
     setCollections(getCollections(businessLine));
     setClients(updatedClients);
     if (receiptModalData?.id === res.receipt.id) {
       setReceiptModalData(res.receipt);
     }
     showToast(res.message);
-    schedulePushStateToServer(0);
+    void pushCollectionDeltaToServer(res.receipt, matchedClient, businessLine);
+    schedulePushStateToServer(180);
 
     if (gasScriptUrl) {
       pushAllToGas(gasScriptUrl, {
@@ -1258,6 +1298,225 @@ export default function App() {
     }
     showToast(res.message);
     schedulePushStateToServer(0);
+
+    if (gasScriptUrl) {
+      pushAllToGas(gasScriptUrl, {
+        wifi: {
+          clients: getClients('wifi'),
+          collections: getCollections('wifi'),
+          editRequests: getEditRequests('wifi'),
+          currentMonth: getCurrentMonth('wifi'),
+        },
+        dish: {
+          clients: getClients('dish'),
+          collections: getCollections('dish'),
+          editRequests: getEditRequests('dish'),
+          currentMonth: getCurrentMonth('dish'),
+        },
+        complaints: getComplaints(),
+      }).then((syncRes) => {
+        if (syncRes.ok) setGasLastSync(getGasLastSync());
+      });
+    }
+  };
+
+  const handleResetClientBill = (client: Client, includeAllMonths = false) => {
+    const line = client.businessLine || businessLine;
+    const activeMonth = getCurrentMonth(line);
+    const res = resetClientMonthlyCollection(client.id, activeMonth, line, { includeAllMonths });
+    if (!res.success) {
+      showToast(res.message);
+      return;
+    }
+
+    if (line === businessLine) {
+      setCollections(getCollections(line));
+      setClients(getClients(line));
+      setEditRequests(getEditRequests(line));
+    }
+    if (res.updatedClient) {
+      if (editingClient?.id === client.id) {
+        setEditingClient(res.updatedClient);
+      }
+      if (kycClient?.id === client.id) {
+        setKycClient(res.updatedClient);
+      }
+      if (loggedInClient?.id === client.id) {
+        setLoggedInClient(res.updatedClient);
+      }
+    }
+    if (
+      receiptModalData?.clientId === client.id &&
+      (includeAllMonths || receiptModalData.month === activeMonth)
+    ) {
+      setReceiptModalData(null);
+    }
+    showToast(res.message);
+    schedulePushStateToServer(0);
+
+    if (gasScriptUrl) {
+      pushAllToGas(gasScriptUrl, {
+        wifi: {
+          clients: getClients('wifi'),
+          collections: getCollections('wifi'),
+          editRequests: getEditRequests('wifi'),
+          currentMonth: getCurrentMonth('wifi'),
+        },
+        dish: {
+          clients: getClients('dish'),
+          collections: getCollections('dish'),
+          editRequests: getEditRequests('dish'),
+          currentMonth: getCurrentMonth('dish'),
+        },
+        complaints: getComplaints(),
+      }).then((syncRes) => {
+        if (syncRes.ok) setGasLastSync(getGasLastSync());
+      });
+    }
+  };
+
+  const handleResetCollectionEntry = (receipt: CollectionRecord) => {
+    const line = receipt.businessLine || businessLine;
+    const res = deleteCollectionRecord(receipt.id, line);
+    if (!res.success) {
+      showToast(res.message);
+      return;
+    }
+
+    const updatedClients = getClients(line);
+    if (line === businessLine) {
+      setCollections(getCollections(line));
+      setClients(updatedClients);
+      setEditRequests(getEditRequests(line));
+    }
+    const refreshedClient = updatedClients.find((c) => c.id === receipt.clientId);
+    if (refreshedClient) {
+      if (editingClient?.id === refreshedClient.id) setEditingClient(refreshedClient);
+      if (kycClient?.id === refreshedClient.id) setKycClient(refreshedClient);
+      if (loggedInClient?.id === refreshedClient.id) setLoggedInClient(refreshedClient);
+    }
+    if (receiptModalData?.id === receipt.id) {
+      setReceiptModalData(null);
+    }
+    showToast(res.message);
+    schedulePushStateToServer(0);
+
+    if (gasScriptUrl) {
+      pushAllToGas(gasScriptUrl, {
+        wifi: {
+          clients: getClients('wifi'),
+          collections: getCollections('wifi'),
+          editRequests: getEditRequests('wifi'),
+          currentMonth: getCurrentMonth('wifi'),
+        },
+        dish: {
+          clients: getClients('dish'),
+          collections: getCollections('dish'),
+          editRequests: getEditRequests('dish'),
+          currentMonth: getCurrentMonth('dish'),
+        },
+        complaints: getComplaints(),
+      }).then((syncRes) => {
+        if (syncRes.ok) setGasLastSync(getGasLastSync());
+      });
+    }
+  };
+
+  const handleResetCollectionsBatch = (receipts: CollectionRecord[]) => {
+    if (!receipts.length) return;
+    const targetIds = new Set(receipts.map((r) => r.id));
+    const res = resetCollectionsBatch(
+      receipts.map((r) => r.id),
+      businessLine
+    );
+    if (!res.success) {
+      showToast(res.message);
+      return;
+    }
+
+    const updatedClients = getClients(businessLine);
+    setCollections(getCollections(businessLine));
+    setClients(updatedClients);
+    setEditRequests(getEditRequests(businessLine));
+    if (editingClient) {
+      const refreshed = updatedClients.find((c) => c.id === editingClient.id);
+      if (refreshed) setEditingClient(refreshed);
+    }
+    if (kycClient) {
+      const refreshed = updatedClients.find((c) => c.id === kycClient.id);
+      if (refreshed) setKycClient(refreshed);
+    }
+    if (loggedInClient) {
+      const refreshed = updatedClients.find((c) => c.id === loggedInClient.id);
+      if (refreshed) setLoggedInClient(refreshed);
+    }
+    if (receiptModalData && targetIds.has(receiptModalData.id)) {
+      setReceiptModalData(null);
+    }
+    showToast(res.message);
+    schedulePushStateToServer(0);
+
+    if (gasScriptUrl) {
+      pushAllToGas(gasScriptUrl, {
+        wifi: {
+          clients: getClients('wifi'),
+          collections: getCollections('wifi'),
+          editRequests: getEditRequests('wifi'),
+          currentMonth: getCurrentMonth('wifi'),
+        },
+        dish: {
+          clients: getClients('dish'),
+          collections: getCollections('dish'),
+          editRequests: getEditRequests('dish'),
+          currentMonth: getCurrentMonth('dish'),
+        },
+        complaints: getComplaints(),
+      }).then((syncRes) => {
+        if (syncRes.ok) setGasLastSync(getGasLastSync());
+      });
+    }
+  };
+
+  const handleApplyClientBillingLedger = (
+    targetClient: Client,
+    ledgerInput: Omit<AdminClientLedgerInput, 'clientId' | 'businessLine' | 'activeMonth'>
+  ) => {
+    const line = targetClient.businessLine || businessLine;
+    const activeMonth = getCurrentMonth(line);
+    const res = applyAdminClientLedgerAndPayment({
+      ...ledgerInput,
+      clientId: targetClient.id,
+      businessLine: line,
+      activeMonth,
+    });
+
+    if (!res.success || !res.updatedClient) {
+      showToast(res.message);
+      return;
+    }
+
+    if (line === businessLine) {
+      setClients(getClients(line));
+      setCollections(getCollections(line));
+    }
+    if (editingClient?.id === targetClient.id) {
+      setEditingClient(res.updatedClient);
+    }
+    if (kycClient?.id === targetClient.id) {
+      setKycClient(res.updatedClient);
+    }
+    if (loggedInClient?.id === targetClient.id) {
+      setLoggedInClient(res.updatedClient);
+    }
+
+    showToast(res.message);
+
+    if (res.receipt) {
+      void pushCollectionDeltaToServer(res.receipt, res.updatedClient, line);
+      schedulePushStateToServer(150);
+    } else {
+      schedulePushStateToServer(0);
+    }
 
     if (gasScriptUrl) {
       pushAllToGas(gasScriptUrl, {
@@ -1447,6 +1706,12 @@ export default function App() {
           passwords={portalPasswords}
           wifiClients={getClients('wifi')}
           dishClients={getClients('dish')}
+          wifiAreas={getAreas('wifi')}
+          dishAreas={getAreas('dish')}
+          currentMonthWifi={getCurrentMonth('wifi')}
+          currentMonthDish={getCurrentMonth('dish')}
+          businessNumber={whatsAppConfig.businessNumber}
+          websiteSettings={websiteSettings}
           notices={notices}
           clientOnlyMode={isClientApp}
           pendingRoleForBusinessChoice={pendingBusinessChoiceRole}
@@ -1456,6 +1721,15 @@ export default function App() {
           onCancelBusinessSelection={() => {
             setPendingBusinessChoiceRole(null);
             setPendingCollectorId('');
+          }}
+          onSubmitOnlinePayment={(payload) => {
+            const res = submitOnlinePaymentRequest(payload);
+            if (res.success) {
+              setOnlinePaymentRequests(getOnlinePaymentRequests());
+              schedulePushStateToServer(0);
+              showToast(res.message);
+            }
+            return { success: res.success, message: res.message };
           }}
         />
       </>
@@ -1699,10 +1973,17 @@ export default function App() {
               }}
               onAddClient={() => {
                 setEditingClient(null);
+                setClientFormFocusSection('profile');
                 setIsAddClientModalOpen(true);
               }}
               onEditClient={(client) => {
                 setEditingClient(client);
+                setClientFormFocusSection('profile');
+                setIsAddClientModalOpen(true);
+              }}
+              onOpenClientBilling={(client) => {
+                setEditingClient(client);
+                setClientFormFocusSection('billing');
                 setIsAddClientModalOpen(true);
               }}
               onViewClientKYC={(client) => setKycClient(client)}
@@ -1722,6 +2003,8 @@ export default function App() {
               onOpenDiscountManager={() => setIsDiscountModalOpen(true)}
               onOpenRouterManager={() => setIsRouterModalOpen(true)}
               onOpenNoticeModal={() => setIsNoticeModalOpen(true)}
+              onOpenWebsiteSettingsModal={() => setIsWebsiteSettingsModalOpen(true)}
+              onOpenFacebookCardsModal={() => setIsFacebookCardsModalOpen(true)}
               onOpenSettlementModal={() => setIsSettlementModalOpen(true)}
               onOpenReminderModal={() => setIsReminderModalOpen(true)}
               onOpenInventoryModal={() => setIsInventoryModalOpen(true)}
@@ -1733,6 +2016,9 @@ export default function App() {
               onEditOrDeleteCollection={(record) => setEditingCollectionRecord(record)}
               onViewDueCard={(client) => setDueCardClient(client)}
               onEditClientDue={(client) => setDueEditClient(client)}
+              onResetClientBill={(clientArg) => handleResetClientBill(clientArg, false)}
+              onResetCollectionEntry={handleResetCollectionEntry}
+              onResetCollectionsBatch={handleResetCollectionsBatch}
               onClearAllDues={handleClearAllDues}
               pendingOnlinePayCount={pendingOnlinePayCount}
               pendingServiceReqCount={pendingServiceReqCount}
@@ -2047,9 +2333,12 @@ export default function App() {
           currentMonth={currentMonth}
           client={editingClient}
           allClients={clients}
+          collections={collections}
           totalClientsCount={clients.length}
           areas={areas}
+          collectors={collectors}
           isAdmin={currentRole === 'admin'}
+          focusSection={clientFormFocusSection}
           onAddArea={handleAddArea}
           onOpenAreaManager={() => setIsAreaModalOpen(true)}
           onViewKyc={
@@ -2062,11 +2351,20 @@ export default function App() {
                 }
               : undefined
           }
+          onApplyBillingLedger={
+            editingClient
+              ? (ledgerInput) => handleApplyClientBillingLedger(editingClient, ledgerInput)
+              : undefined
+          }
+          onResetCollection={
+            editingClient ? () => handleResetClientBill(editingClient, true) : undefined
+          }
           onSave={handleSaveClientModal}
           onDelete={currentRole === 'admin' ? handleDeleteClient : undefined}
           onClose={() => {
             setIsAddClientModalOpen(false);
             setEditingClient(null);
+            setClientFormFocusSection('profile');
           }}
         />
       )}
@@ -2107,8 +2405,19 @@ export default function App() {
           client={kycClient}
           collectors={collectors}
           onClose={() => setKycClient(null)}
+          onOpenBillingLedger={
+            currentRole === 'admin'
+              ? (targetClient) => {
+                  setEditingClient(targetClient);
+                  setClientFormFocusSection('billing');
+                  setKycClient(null);
+                  setIsAddClientModalOpen(true);
+                }
+              : undefined
+          }
           onEdit={() => {
             setEditingClient(kycClient);
+            setClientFormFocusSection('profile');
             setKycClient(null);
             setIsAddClientModalOpen(true);
           }}
@@ -2158,6 +2467,7 @@ export default function App() {
         <CollectionEditDeleteModal
           receipt={editingCollectionRecord}
           businessLine={businessLine}
+          collectors={collectors}
           onSaveEdit={handleSaveCollectionEdit}
           onDelete={handleDeleteCollection}
           onClose={() => setEditingCollectionRecord(null)}
@@ -2235,6 +2545,60 @@ export default function App() {
           onClose={() => setIsNoticeModalOpen(false)}
         />
       )}
+
+      {isWebsiteSettingsModalOpen && currentRole === 'admin' && (
+        <WebsiteSettingsModal
+          isOpen={isWebsiteSettingsModalOpen}
+          settings={websiteSettings}
+          defaultHotline={whatsAppConfig.businessNumber || '01815528967'}
+          onClose={() => setIsWebsiteSettingsModalOpen(false)}
+          onSave={(updated) => {
+            const saved = saveWebsiteSettings(updated);
+            setWebsiteSettings(saved);
+            schedulePushStateToServer(0);
+            showToast('ওয়েবসাইটের তথ্য ও অফার আপডেট করা হয়েছে এবং সব ডিভাইসে সিঙ্ক হয়েছে!');
+          }}
+        />
+      )}
+
+      {isFacebookCardsModalOpen && currentRole === 'admin' && (() => {
+        const allWifi = getClients('wifi');
+        const allDish = getClients('dish');
+        const activeCount =
+          allWifi.filter((c) => c.status === 'active').length +
+          allDish.filter((c) => c.status === 'active').length;
+        const areaSet = new Set<string>();
+        [
+          ...getAreas('wifi'),
+          ...getAreas('dish'),
+          ...allWifi.map((c) => c.area || ''),
+          ...allDish.map((c) => c.area || ''),
+        ].forEach((a) => {
+          const clean = a.trim();
+          if (clean.length >= 2) areaSet.add(clean);
+        });
+        return (
+          <FacebookPhotoCardsModal
+            isOpen={isFacebookCardsModalOpen}
+            settings={websiteSettings}
+            defaultHotline={whatsAppConfig.businessNumber || '01815528967'}
+            areas={Array.from(areaSet)}
+            activeClientCount={activeCount}
+            onPublishPoster={(poster) => {
+              const updated = {
+                ...websiteSettings,
+                galleryPosters: [poster, ...(websiteSettings.galleryPosters || [])].slice(0, 12),
+                updatedAt: Date.now(),
+              };
+              const saved = saveWebsiteSettings(updated);
+              setWebsiteSettings(saved);
+              schedulePushStateToServer(0);
+              showToast('ফটো কার্ডটি মূল ওয়েবসাইটের গ্যালারিতে প্রকাশ করা হয়েছে!');
+            }}
+            onClose={() => setIsFacebookCardsModalOpen(false)}
+          />
+        );
+      })()}
 
       {isSettlementModalOpen && currentRole === 'admin' && (
         <CashSettlementModal

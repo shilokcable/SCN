@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { BusinessLine, Client, Collector, PortalNotice, PortalPasswords, UserRole } from '../types/isp';
+import React, { useEffect, useState } from 'react';
+import { BusinessLine, Client, Collector, PortalNotice, PortalPasswords, UserRole, WebsiteSettings } from '../types/isp';
 import { SCNLogo } from './SCNLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { NoticeBanner } from './NoticeBanner';
+import { IspWebsiteHome } from './IspWebsiteHome';
 import {
   ShieldCheck,
   Wallet,
@@ -17,6 +18,7 @@ import {
   AlertCircle,
   ArrowRight,
   LogOut,
+  X,
 } from 'lucide-react';
 
 interface PortalLoginProps {
@@ -24,6 +26,12 @@ interface PortalLoginProps {
   passwords: PortalPasswords;
   wifiClients: Client[];
   dishClients: Client[];
+  wifiAreas?: string[];
+  dishAreas?: string[];
+  currentMonthWifi?: string;
+  currentMonthDish?: string;
+  businessNumber?: string;
+  websiteSettings?: WebsiteSettings;
   notices?: PortalNotice[];
   clientOnlyMode?: boolean;
   pendingRoleForBusinessChoice: 'admin' | 'collector_1' | 'collector_2' | 'collector' | null;
@@ -34,6 +42,16 @@ interface PortalLoginProps {
   ) => void;
   onSelectBusinessAfterLogin: (businessLine: BusinessLine) => void;
   onCancelBusinessSelection: () => void;
+  onSubmitOnlinePayment?: (payload: {
+    businessLine: BusinessLine;
+    client: Client;
+    month: string;
+    amount: number;
+    method: 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
+    transactionId: string;
+    senderNumber: string;
+    notes?: string;
+  }) => { success: boolean; message: string };
 }
 
 export const PortalLogin: React.FC<PortalLoginProps> = ({
@@ -41,6 +59,12 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
   passwords,
   wifiClients,
   dishClients,
+  wifiAreas = [],
+  dishAreas = [],
+  currentMonthWifi = '',
+  currentMonthDish = '',
+  businessNumber = '01815528967',
+  websiteSettings,
   notices = [],
   clientOnlyMode = false,
   pendingRoleForBusinessChoice,
@@ -48,15 +72,37 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
   onLoginSuccess,
   onSelectBusinessAfterLogin,
   onCancelBusinessSelection,
+  onSubmitOnlinePayment,
 }) => {
   const [selectedPortal, setSelectedPortal] = useState<'admin' | 'collector' | 'technician' | 'client'>(
     clientOnlyMode ? 'client' : 'admin'
   );
+  const [showLoginModal, setShowLoginModal] = useState(false);
   const [collectorChoice, setCollectorChoice] = useState<string>(collectors[0]?.id || 'C1');
   const [clientIdentifier, setClientIdentifier] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!showLoginModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowLoginModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showLoginModal]);
+
+  const handleOpenPortalLogin = (initialPortal?: 'admin' | 'collector' | 'technician' | 'client') => {
+    if (initialPortal) {
+      setSelectedPortal(initialPortal);
+    }
+    setErrorMsg('');
+    setPasswordInput('');
+    setShowLoginModal(true);
+  };
 
   const activeCollectorChoice =
     collectors.find((c) => c.id === collectorChoice) || collectors[0];
@@ -379,27 +425,61 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#04183f] via-[#0b3b8c] to-[#0284c7] flex flex-col items-center justify-center p-3 sm:p-5">
-      <div className="w-full max-w-xl space-y-3">
-        <div className="bg-white rounded-3xl shadow-2xl border border-blue-200 overflow-hidden">
-          {/* Top Brand Banner */}
-          <div className="bg-gradient-to-r from-[#082d6f] via-[#1353bc] to-[#06245c] px-5 py-4 sm:py-5 text-white flex flex-col items-center text-center">
-            <div className="sm:hidden flex items-center gap-3">
-              <img src="/pwa-192x192.png" alt="SCN" className="w-11 h-11 rounded-2xl border border-white/25 shadow" />
-              <div className="text-left">
-                <div className="font-black text-base leading-tight">Shilok Cable Network</div>
-                <div className="text-[11px] text-amber-300 font-semibold">সবার জন্য ইন্টারনেট</div>
-              </div>
-            </div>
-            <div className="hidden sm:block">
-              <SCNLogo variant="banner" size="md" showTagline={true} />
-            </div>
-            <p className="text-[11px] sm:text-xs text-sky-200 mt-2 font-medium">
-              WiFi ও Dish বিলিং • কালেক্টর • টেকনিশিয়ান ও অ্যাডমিন প্যানেল
-            </p>
-          </div>
+    <>
+      <IspWebsiteHome
+        wifiClients={wifiClients}
+        dishClients={dishClients}
+        wifiAreas={wifiAreas}
+        dishAreas={dishAreas}
+        currentMonthWifi={currentMonthWifi}
+        currentMonthDish={currentMonthDish}
+        businessNumber={businessNumber}
+        websiteSettings={websiteSettings}
+        notices={notices}
+        onOpenPortalLogin={handleOpenPortalLogin}
+        onSubmitOnlinePayment={onSubmitOnlinePayment}
+      />
 
-          <div className="p-4 sm:p-6 space-y-4">
+      {showLoginModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm overflow-y-auto p-3 sm:p-5 flex items-start sm:items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="পোর্টাল লগইন"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowLoginModal(false);
+          }}
+        >
+          <div className="w-full max-w-xl my-auto space-y-3 animate-in fade-in zoom-in-95 duration-200">
+            <div className="bg-white rounded-3xl shadow-2xl border border-blue-200 overflow-hidden relative">
+              {/* Close button */}
+              <button
+                type="button"
+                onClick={() => setShowLoginModal(false)}
+                aria-label="বন্ধ করুন"
+                className="absolute top-3 right-3 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              {/* Top Brand Banner */}
+              <div className="bg-gradient-to-r from-[#082d6f] via-[#1353bc] to-[#06245c] px-5 py-4 sm:py-5 pr-14 sm:pr-5 text-white flex flex-col items-center text-center">
+                <div className="sm:hidden flex items-center gap-3">
+                  <img src="/pwa-192x192.png" alt="SCN" className="w-11 h-11 rounded-2xl border border-white/25 shadow" />
+                  <div className="text-left">
+                    <div className="font-black text-base leading-tight">Shilok Cable Network</div>
+                    <div className="text-[11px] text-amber-300 font-semibold">সবার জন্য ইন্টারনেট</div>
+                  </div>
+                </div>
+                <div className="hidden sm:block">
+                  <SCNLogo variant="banner" size="md" showTagline={true} animated />
+                </div>
+                <p className="text-[11px] sm:text-xs text-sky-200 mt-2 font-medium">
+                  WiFi ও Dish বিলিং • কালেক্টর • টেকনিশিয়ান ও অ্যাডমিন প্যানেল
+                </p>
+              </div>
+
+              <div className="p-4 sm:p-6 space-y-4">
             {/* Main Portal Notice Board */}
             <NoticeBanner notices={notices} viewer="login" compact />
 
@@ -541,12 +621,14 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                 <span>পোর্টালে প্রবেশ করুন</span>
               </button>
             </form>
+              </div>
+            </div>
+
+            {/* Android PWA Install Banner */}
+            <PWAInstallButton variant="banner" appMode="manager" />
           </div>
         </div>
-
-        {/* Android PWA Install Banner */}
-        <PWAInstallButton variant="banner" appMode="manager" />
-      </div>
-    </div>
+      )}
+    </>
   );
 };

@@ -9,7 +9,7 @@ import {
   Users,
 } from 'lucide-react';
 import { BusinessLine, Client, WhatsAppConfig } from '../types/isp';
-import { getClientTotalDue, getSubAreasForArea } from '../utils/storage';
+import { getClientTotalDue, getPublicWebsiteUrl, getSubAreasForArea } from '../utils/storage';
 import { formatClientAddress } from '../utils/institutionalBill';
 import { formatBdWhatsAppNumber } from '../utils/receiptImage';
 
@@ -81,7 +81,8 @@ export const BulkBroadcastModal: React.FC<BulkBroadcastModalProps> = ({
     const due = getClientTotalDue(client, currentMonth);
     const fullAddr = formatClientAddress(client);
     const father = client.fatherName && client.fatherName !== '-' ? client.fatherName : '-';
-    return messageTemplate
+    const websiteUrl = getPublicWebsiteUrl();
+    const text = messageTemplate
       .replace(/\{name\}/g, client.clientName)
       .replace(/\{id\}/g, client.id)
       .replace(/\{pppoe\}/g, client.pppoeUsername || client.id)
@@ -89,7 +90,11 @@ export const BulkBroadcastModal: React.FC<BulkBroadcastModalProps> = ({
       .replace(/\{address\}/g, fullAddr)
       .replace(/\{due\}/g, String(due))
       .replace(/\{month\}/g, currentMonth)
-      .replace(/\{office\}/g, whatsAppConfig.businessNumber || '01815528967');
+      .replace(/\{office\}/g, whatsAppConfig.businessNumber || '01815528967')
+      .replace(/\{website\}/g, websiteUrl);
+    return text.includes(websiteUrl)
+      ? text
+      : `${text}\n🌐 ওয়েবসাইট ও অনলাইন বিল: ${websiteUrl}`;
   };
 
   const handleMarkSent = (id: string) => {

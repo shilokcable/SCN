@@ -18,7 +18,7 @@ import {
   CollectionRecord,
   MonthlySnapshot,
 } from '../types/isp';
-import { getClientTotalDue } from '../utils/storage';
+import { getClientTotalDue, getPublicWebsiteUrl } from '../utils/storage';
 import { formatClientAddress } from '../utils/institutionalBill';
 import { formatBdWhatsAppNumber } from '../utils/receiptImage';
 
@@ -256,6 +256,8 @@ export const ClientStatementModal: React.FC<ClientStatementModalProps> = ({
       ...(currentDue > 0 ? [`📌 বর্তমান বকেয়া: *৳${currentDue}*`] : [`✅ বর্তমান বকেয়া: ৳0`]),
       ...(recentRows.length > 0 ? ['', '*লেনদেনের বিবরণ:*', ...recentRows] : ['', 'এই সময়কালে কোনো লেনদেন পাওয়া যায়নি।']),
       ...(filteredRecords.length > 15 ? [`...এবং আরও ${filteredRecords.length - 15}টি লেনদেন রয়েছে।`] : []),
+      ``,
+      `🌐 ওয়েবসাইট ও অনলাইন বিল: ${getPublicWebsiteUrl()}`,
     ];
     return lines.join('\n');
   };
@@ -543,6 +545,24 @@ export const ClientStatementModal: React.FC<ClientStatementModalProps> = ({
               )}
             </div>
           </div>
+
+          {(client.billingLedgerNote || client.paidUntilMonth || (client.billingOffMonths && client.billingOffMonths.length > 0)) && (
+            <div className="rounded-xl border border-purple-200 bg-purple-50/70 px-3.5 py-2.5 text-xs text-purple-950 flex flex-wrap items-center gap-x-4 gap-y-1">
+              {client.paidUntilMonth && (
+                <span>
+                  <strong>পেইড পর্যন্ত:</strong> {client.paidUntilMonth}
+                </span>
+              )}
+              {client.billingOffMonths && client.billingOffMonths.length > 0 && (
+                <span>
+                  <strong>বন্ধ (OFF) মাস:</strong> {client.billingOffMonths.join(', ')}
+                </span>
+              )}
+              {client.billingLedgerNote && (
+                <span className="text-slate-700">{client.billingLedgerNote}</span>
+              )}
+            </div>
+          )}
 
           {/* Collector-wise breakdown */}
           {summary.collectors.length > 0 && (

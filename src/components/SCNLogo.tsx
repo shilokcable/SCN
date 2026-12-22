@@ -5,6 +5,7 @@ interface SCNLogoProps {
   size?: 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   showTagline?: boolean;
+  animated?: boolean;
 }
 
 export const SCNLogo: React.FC<SCNLogoProps> = ({
@@ -12,6 +13,7 @@ export const SCNLogo: React.FC<SCNLogoProps> = ({
   size = 'md',
   className = '',
   showTagline = true,
+  animated = false,
 }) => {
   const isLightBg = variant === 'receipt' || variant === 'compact';
 
@@ -25,15 +27,31 @@ export const SCNLogo: React.FC<SCNLogoProps> = ({
   if (variant === 'minimal') {
     return (
       <div className={`flex items-center gap-2.5 ${className}`}>
-        <div className="relative flex items-center justify-center w-11 h-9 rounded-xl bg-white/95 shadow-md px-1.5 border border-blue-200">
+        <div
+          className={`relative flex items-center justify-center w-11 h-9 rounded-xl bg-white/95 shadow-md px-1.5 border border-blue-200 ${
+            animated ? 'scn-logo-sheen scn-logo-float' : ''
+          }`}
+        >
           <svg viewBox="0 0 120 75" className="w-full h-full" fill="none">
             <path d="M12 42 C25 14, 70 10, 90 16 C65 6, 18 12, 8 44 Z" fill="#ef4444" />
             <path d="M10 58 C35 72, 85 70, 108 52 C80 65, 35 66, 12 52 Z" fill="#0d47a1" />
             <text x="18" y="50" fill="#092b6b" fontWeight="900" fontStyle="italic" fontSize="32" fontFamily="Plus Jakarta Sans, sans-serif" letterSpacing="-1">
               SCN
             </text>
-            <path d="M96 22 A14 14 0 0 1 110 36" stroke="#ef4444" strokeWidth="4" strokeLinecap="round" />
-            <path d="M99 13 A24 24 0 0 1 118 33" stroke="#ef4444" strokeWidth="4" strokeLinecap="round" />
+            <path
+              className={animated ? 'scn-arc-1' : undefined}
+              d="M96 22 A14 14 0 0 1 110 36"
+              stroke="#ef4444"
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
+            <path
+              className={animated ? 'scn-arc-2' : undefined}
+              d="M99 13 A24 24 0 0 1 118 33"
+              stroke="#ef4444"
+              strokeWidth="4"
+              strokeLinecap="round"
+            />
           </svg>
         </div>
         <div>
@@ -51,7 +69,7 @@ export const SCNLogo: React.FC<SCNLogoProps> = ({
   return (
     <div className={`flex items-center gap-3 sm:gap-4 ${scaleMap[size]} ${className}`}>
       {/* Iconic SCN Swoosh + Red WiFi Arcs Logo */}
-      <div className="relative shrink-0 flex flex-col items-center">
+      <div className={`relative shrink-0 flex flex-col items-center ${animated ? 'scn-logo-float' : ''}`}>
         <svg
           viewBox="0 0 190 98"
           className={size === 'sm' ? 'w-24 h-12' : size === 'lg' || size === 'xl' ? 'w-36 h-18' : 'w-32 h-16'}
@@ -81,9 +99,21 @@ export const SCNLogo: React.FC<SCNLogoProps> = ({
             fill={isLightBg ? '#0d47a1' : '#38bdf8'}
           />
           {/* Red Wi-Fi Signal Arcs (Top Right of N) */}
-          <circle cx="145" cy="40" r="4" fill="#ef4444" />
-          <path d="M148 27 A16 16 0 0 1 163 42" stroke="#ef4444" strokeWidth="4.5" strokeLinecap="round" />
-          <path d="M151 16 A27 27 0 0 1 174 39" stroke="#ef4444" strokeWidth="4.5" strokeLinecap="round" />
+          <circle className={animated ? 'scn-arc-dot' : undefined} cx="145" cy="40" r="4" fill="#ef4444" />
+          <path
+            className={animated ? 'scn-arc-1' : undefined}
+            d="M148 27 A16 16 0 0 1 163 42"
+            stroke="#ef4444"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+          />
+          <path
+            className={animated ? 'scn-arc-2' : undefined}
+            d="M151 16 A27 27 0 0 1 174 39"
+            stroke="#ef4444"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+          />
           {/* Connecting People... Subtitle */}
           <text
             x="64"

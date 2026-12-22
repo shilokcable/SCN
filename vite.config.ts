@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -10,10 +11,26 @@ function clientManifestPlugin(): Plugin {
     enforce: 'post',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url === '/client') {
+        const urlPath = (req.url || '').split('?')[0];
+        if (urlPath === '/client') {
           res.writeHead(302, {Location: '/client/'});
           res.end();
           return;
+        }
+        if (urlPath === '/dev-sw.js') {
+          res.writeHead(200, {'Content-Type': 'application/javascript; charset=utf-8'});
+          res.end(
+            `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',()=>{self.registration.unregister().catch(()=>{});});`
+          );
+          return;
+        }
+        if (urlPath.startsWith('/dev-dist/')) {
+          const targetFile = path.resolve(__dirname, '.' + urlPath);
+          if (!fs.existsSync(targetFile)) {
+            res.writeHead(200, {'Content-Type': 'application/javascript; charset=utf-8'});
+            res.end('// dev-dist asset not active in dev mode\n');
+            return;
+          }
         }
         next();
       });
@@ -128,7 +145,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
